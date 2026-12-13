@@ -1,7 +1,7 @@
 // Commands and their Doom-style leader bindings (SPC …).
 import { api, ApiError } from './api';
 import { streetViewUrl } from './links';
-import { store, type Panel, type PaletteItem } from './store.svelte';
+import { isSide, isTab, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
 
 export interface Command {
   keys: string; // e.g. "f f", after SPC
@@ -195,8 +195,9 @@ async function locate(useAddress: boolean) {
           guard(async () => {
             await api.setField(rec.id, 'geo', [round(h.lat), round(h.lon)]);
             if (!address) await api.setField(rec.id, 'address', query);
-            store.notify('Location set');
-            store.focus('map');
+            await store.refresh();
+            store.notify(`Location set for ${rec.title}`);
+            store.showOnMap(rec.id);
           }),
       })),
     );
@@ -208,16 +209,109 @@ function currentGeo(): [number, number] | null {
   return Array.isArray(g) && g.length >= 2 ? [Number(g[0]), Number(g[1])] : null;
 }
 
-const PANEL_ORDER: Panel[] = ['tree', 'editor', 'info', 'graph', 'map'];
-
-/** h/l walk the sidebar and the tabs in order; j/k do nothing (there are no splits). */
+/**
+ * Spatial moves between the three areas: the tabbed left pane, the editor
+ * (top right) and the side panel under it (bottom right).
+ */
 function windowMove(dir: 'h' | 'j' | 'k' | 'l') {
-  if (dir === 'j' || dir === 'k') return;
-  const step = dir === 'l' ? 1 : -1;
-  let i = PANEL_ORDER.indexOf(store.focused) + step;
-  while (PANEL_ORDER[i] === 'tree' && !store.shown.tree) i += step;
-  const p = PANEL_ORDER[i];
-  if (p) store.focus(p);
+  const { tab, side } = store.layout;
+  const left = isTab(store.focused);
+  if (dir === 'h' && !left) store.focus(tab);
+  else if (dir === 'l' && left) store.focus('editor');
+  else if (dir === 'j' && store.focused === 'editor' && side) store.focus(side);
+  else if (dir === 'k' && isSide(store.focused)) store.focus('editor');
+}
+
+/** Cycle the left pane's tabs, focusing the new one. */
+function cycleTab(step: number) {
+  const i = TABS.findIndex((t) => t.id === store.layout.tab);
+  store.focus(TABS[(i + step + TABS.length) % TABS.length].id);
+}
+
+const TAB_KEYS: Record<Panel, string> = {
+  tree: 't', scenes: 's', graph: 'g', map: 'm', editor: 'e', backlinks: 'b', local: 'l',
+};
+
+// ------------------------------------------------------------ scene DAG
+
+/** A `next` value as a list (it may be absent, a single id, or a list of ids / {to, label}). */
+function nextList(v: unknown): unknown[] {
+  if (v == null) return [];
+  return Array.isArray(v) ? v : [v];
+}
+
+/** Append `to` to the `next` of scene `from` (rewrites only that frontmatter key). */
+async function addNext(from: string, to: string) {
+  const { record } = await api.record(from);
+  await api.setField(from, 'next', [...nextList(record.fields.next), to]);
+  return record;
+}
+
+const isScene = (id: string | null | undefined) => {
+  const r = id ? store.byId.get(id) : undefined;
+  return !!r && r.kind === 'scene' && !r.parent;
+};
+
+/** New scene; with `from`, it follows that scene in the DAG (same act, linked by `next`). */
+export async function newScene(from?: string | null) {
+  const after = from && isScene(from) ? from : null;
+  const fromTitle = after ? store.byId.get(after)?.title : null;
+  const title = await store.ask(after ? `New scene after ${fromTitle}: title` : 'New scene: title');
+  if (!title) return;
+  await guard(async () => {
+    const { id } = await api.create({ kind: 'scene', title });
+    if (after) {
+      const prev = await addNext(after, id);
+      if (prev.fields.act != null) await api.setField(id, 'act', prev.fields.act);
+    }
+    await store.refresh();
+    store.open(id);
+    store.notify(after ? `${title} follows ${fromTitle}` : `Created ${title}`);
+  });
+}
+
+/** Link scene `from` to another scene, picked in the finder. */
+export function connectScene(from = store.current) {
+  if (!from || !isScene(from)) return store.notify('Select a scene first');
+  const already = new Set(store.graph.edges.filter((e) => e.from === from).map((e) => e.to));
+  const fromTitle = store.byId.get(from)?.title;
+  store.pick(
+    `Link ${fromTitle} → scene`,
+    store.records
+      .filter((r) => isScene(r.id) && r.id !== from && !already.has(r.id))
+      .map((r) => ({
+        label: r.title,
+        hint: r.id,
+        run: () =>
+          guard(async () => {
+            await addNext(from, r.id);
+            await store.refresh();
+            store.notify(`${fromTitle} → ${r.title}`);
+          }),
+      })),
+  );
+}
+
+// ------------------------------------------------------------ M-x
+
+/** Every leader command in the finder, with its keys (Doom's M-x / SPC :). */
+export function commandPalette() {
+  const byLabel = new Map<string, { keys: string[]; run: Command['run'] }>();
+  for (const c of commands()) {
+    if (c.keys === ':') continue;
+    const e = byLabel.get(c.label);
+    if (e) e.keys.push(c.keys);
+    else byLabel.set(c.label, { keys: [c.keys], run: c.run });
+  }
+  store.pick(
+    'M-x',
+    [...byLabel].map(([label, { keys, run }]) => ({
+      label,
+      hint: keys.map((k) => `SPC ${k}`).join(', '),
+      search: keys.join(' '),
+      run,
+    })),
+  );
 }
 
 export function commands(): Command[] {
@@ -225,27 +319,33 @@ export function commands(): Command[] {
     { keys: 'SPC', label: 'Find record', run: () => findRecord() },
     { keys: '.', label: 'Find record', run: () => findRecord() },
     { keys: 'f f', label: 'Find record', run: () => findRecord() },
+    { keys: ':', label: 'Run a command (M-x)', run: commandPalette },
     { keys: 'v v', label: 'Switch vault', run: switchVault },
     { keys: 'h', label: 'Campaign home', run: () => store.open('campaign') },
     { keys: 'n n', label: 'New record', run: () => newRecord() },
     { keys: 'n c', label: 'New sub-note of this record', run: newChild },
+    { keys: 'n s', label: 'New scene after this one', run: () => newScene(store.current) },
+    { keys: 'r l', label: 'Link this scene to a next scene', run: () => connectScene() },
     { keys: 'r r', label: 'Rename record', run: () => renameRecord() },
     { keys: 'r m', label: 'Move record to kind', run: () => moveRecord() },
     { keys: 'r d', label: 'Delete record', run: () => deleteRecord() },
     { keys: 'c i', label: 'Vault issues', run: showIssues },
-    { keys: 'w h', label: 'Previous tab', run: () => windowMove('h') },
-    { keys: 'w l', label: 'Next tab', run: () => windowMove('l') },
-    { keys: 't t', label: 'Toggle record tree', run: () => (store.shown.tree = !store.shown.tree) },
-    { keys: 'o e', label: 'Editor tab', run: () => store.focus('editor') },
-    { keys: 'o i', label: 'Info tab', run: () => store.focus('info') },
-    { keys: 'o g', label: 'Scene graph tab', run: () => store.focus('graph') },
-    { keys: 'o m', label: 'Map tab', run: () => store.focus('map') },
-    { keys: 'o t', label: 'Focus record tree', run: () => store.focus('tree') },
+    { keys: 'w h', label: 'Focus left pane', run: () => windowMove('h') },
+    { keys: 'w l', label: 'Focus editor', run: () => windowMove('l') },
+    { keys: 'w j', label: 'Focus panel under the editor', run: () => windowMove('j') },
+    { keys: 'w k', label: 'Focus editor', run: () => windowMove('k') },
+    { keys: '[', label: 'Previous tab', run: () => cycleTab(-1) },
+    { keys: ']', label: 'Next tab', run: () => cycleTab(1) },
+    { keys: 't t', label: 'Toggle left pane', run: () => store.toggleLeft() },
+    { keys: 't b', label: 'Toggle backlinks panel', run: () => store.toggleSide('backlinks') },
+    { keys: 't l', label: 'Toggle local graph panel', run: () => store.toggleSide('local') },
+    { keys: 'o e', label: 'Editor', run: () => store.focus('editor') },
+    ...[...TABS, ...SIDES].map((p) => ({ keys: `o ${TAB_KEYS[p.id]}`, label: p.label, run: () => store.focus(p.id) })),
     {
       keys: 'm p',
       label: 'Place pin: click on the map',
       run: () => {
-        if (store.currentRecord?.kind !== 'place') return store.notify('Open a place first');
+        if (!store.currentRecord) return store.notify('Open a record first');
         store.pickingPin = true;
         store.focus('map');
         store.notify('Click on the map to place the pin (Esc cancels)');
@@ -253,6 +353,11 @@ export function commands(): Command[] {
     },
     { keys: 'm a', label: 'Search an address and set the location', run: () => locate(false) },
     { keys: 'm g', label: 'Locate from this record\'s address field', run: () => locate(true) },
+    {
+      keys: 'm m',
+      label: 'Show this record on the map',
+      run: () => (store.current ? store.showOnMap(store.current) : undefined),
+    },
     {
       keys: 'm s',
       label: 'Open StreetView here',
@@ -334,6 +439,12 @@ export function installKeys() {
       if (e.key === ' ' && !inTextInput(e.target) && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         startLeader();
+      }
+      if (e.altKey && e.code === 'KeyX') {
+        // M-x, like Emacs: the command palette, from anywhere (the editor included)
+        e.preventDefault();
+        e.stopPropagation();
+        return commandPalette();
       }
       if (e.ctrlKey && e.key === 'o' && !inTextInput(e.target)) {
         e.preventDefault();

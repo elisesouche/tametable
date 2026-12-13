@@ -21,11 +21,11 @@
   });
 
   $effect(() => {
-    store.focusers.info = () => el?.focus();
+    store.focusers.backlinks = () => el?.focus();
   });
 </script>
 
-<div class="info" tabindex="-1" bind:this={el} onfocus={() => (store.focused = 'info')}>
+<div class="info" tabindex="-1" bind:this={el} onfocus={() => (store.focused = 'backlinks')}>
   {#if rec}
     <section>
       <h3>Backlinks <small>{backlinks.length}</small></h3>
@@ -71,7 +71,7 @@
 </div>
 
 <style>
-  .info { display: flex; gap: 1.5rem; padding: .5rem 1rem; overflow: auto; height: 100%; font-size: .85rem; outline: none; }
+  .info { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 1rem 1.5rem; padding: .5rem 1rem; overflow: auto; height: 100%; font-size: .85rem; outline: none; background: var(--bg-alt); }
   section { min-width: 10rem; max-width: 18rem; }
   section.wide { max-width: none; flex: 1; }
   h3 { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 .3rem; }

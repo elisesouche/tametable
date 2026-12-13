@@ -45,6 +45,21 @@ fn resolves_titles_and_aliases() {
 }
 
 #[test]
+fn link_graph_merges_links_and_refs() {
+    let (_d, v) = fixture();
+    let edges = v.link_graph();
+    let from_encheres: Vec<_> = edges
+        .iter()
+        .filter(|e| e.from == "encheres")
+        .map(|e| e.to.as_str())
+        .collect();
+    // `theano` is both a ref and a body link (by title): one edge
+    assert_eq!(from_encheres, ["club", "demeure", "police", "theano"]);
+    assert!(edges.iter().all(|e| e.from != e.to));
+    assert!(edges.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
 fn scene_graph_and_issues() {
     let (_d, v) = fixture();
     let g = v.scene_graph();

@@ -1,4 +1,4 @@
-import type { Config, FullRecord, Issue, PlaceFeature, SceneGraph, Summary } from './types';
+import type { Config, FullRecord, Issue, LinkEdge, PlaceFeature, SceneGraph, Summary } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -45,6 +45,7 @@ export const api = {
     ),
   backlinks: (id: string) => call<Summary[]>('GET', `/api/backlinks?${q(id)}`),
   scenes: () => call<SceneGraph>('GET', '/api/graph/scenes'),
+  links: () => call<{ edges: LinkEdge[] }>('GET', '/api/graph/links'),
   places: () => call<{ features: PlaceFeature[] }>('GET', '/api/places'),
   issues: () => call<Issue[]>('GET', '/api/issues'),
   vaults: () =>

@@ -71,6 +71,14 @@ pub struct SceneGraph {
     pub edges: Vec<SceneEdge>,
 }
 
+/// A link between two records, for the record graph: body wikilinks and
+/// frontmatter refs alike, one edge per ordered pair, self-links dropped.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LinkEdge {
+    pub from: String,
+    pub to: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     #[error("no record with id `{0}`")]
@@ -429,6 +437,29 @@ impl Vault {
             }
         }
         g
+    }
+
+    /// Every resolved link between records, sorted, without duplicates.
+    pub fn link_graph(&self) -> Vec<LinkEdge> {
+        let mut edges: Vec<LinkEdge> = self
+            .records
+            .values()
+            .flat_map(|r| {
+                r.links
+                    .iter()
+                    .map(|l| &l.target)
+                    .chain(r.refs.iter().map(|x| &x.target))
+                    .filter_map(|t| self.resolve(t))
+                    .filter(|t| t.id != r.id)
+                    .map(|t| LinkEdge {
+                        from: r.id.clone(),
+                        to: t.id.clone(),
+                    })
+            })
+            .collect();
+        edges.sort();
+        edges.dedup();
+        edges
     }
 
     fn check_links_and_graph(&mut self) {

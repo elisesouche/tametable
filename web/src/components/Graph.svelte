@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import cytoscape from 'cytoscape';
   import elk from 'cytoscape-elk';
   import { store } from '../lib/store.svelte';
+  import { connectScene, newScene } from '../lib/commands';
 
   cytoscape.use(elk);
 
   let host: HTMLDivElement;
   let cy: cytoscape.Core;
   let selected = $state<string | null>(null);
+  /** Elements of the last layout: autosaves refresh the graph, relayout only on a real change. */
+  let shape = '';
 
   const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
@@ -25,6 +28,9 @@
       });
     }
     for (const e of g.edges) els.push({ data: { id: `${e.from}->${e.to}`, source: e.from, target: e.to, label: e.label ?? '' } });
+    const next = JSON.stringify(els);
+    if (next === shape) return;
+    shape = next;
     cy.elements().remove();
     cy.add(els);
     cy.layout({
@@ -84,6 +90,8 @@
       }
       case 'Enter': case 'o': if (selected) store.open(selected); break;
       case 'f': cy.fit(undefined, 16); break;
+      case 'a': newScene(selected ?? store.current); break;
+      case 'c': connectScene(selected ?? store.current); break;
       default: return;
     }
     e.preventDefault();
@@ -120,14 +128,22 @@
       select(n.id());
       store.open(n.id());
     });
-    store.focusers.graph = () => host.focus();
-    const ro = new ResizeObserver(() => cy.resize());
+    store.focusers.scenes = () => host.focus();
+    // laid out while hidden (0×0): fit once the tab shows
+    let wasHidden = host.clientWidth === 0;
+    const ro = new ResizeObserver(() => {
+      cy.resize();
+      if (wasHidden && host.clientWidth > 0) cy.fit(undefined, 16);
+      wasHidden = host.clientWidth === 0;
+    });
     ro.observe(host);
     render();
     return () => { ro.disconnect(); cy.destroy(); };
   });
 
-  $effect(() => { store.graph; render(); });
+  // only the graph is tracked: render() reads the current record and selection
+  // too, and navigating must not relayout (it jumped the view on every click)
+  $effect(() => { void store.graph; untrack(render); });
   $effect(() => {
     const id = store.current;
     if (id && store.graph.nodes.some((n) => n.id === id)) select(id);
@@ -136,10 +152,12 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="graph" tabindex="-1" bind:this={host} onkeydown={onKey} onfocus={() => (store.focused = 'graph')} role="application" aria-label="Scene graph"></div>
-{#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>SPC n n</kbd>.</p>{/if}
+<div class="graph" tabindex="-1" bind:this={host} onkeydown={onKey} onfocus={() => (store.focused = 'scenes')} role="application" aria-label="Scene graph"></div>
+{#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> link to a scene · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
   .empty { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--muted); }
+  .keys { position: absolute; left: .6rem; bottom: .3rem; margin: 0; font-size: .7rem; color: var(--muted); pointer-events: none; }
 </style>

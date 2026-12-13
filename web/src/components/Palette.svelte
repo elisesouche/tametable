@@ -1,5 +1,5 @@
 <script lang="ts">
-  import fuzzysort from 'fuzzysort';
+  import { highlight, orderless } from '../lib/orderless';
   import { store, type PaletteItem } from '../lib/store.svelte';
 
   let input = $state<HTMLInputElement>();
@@ -10,15 +10,10 @@
 
   const results = $derived.by((): { item: PaletteItem; html: string }[] => {
     if (req?.mode !== 'pick') return [];
-    if (!query.trim()) return req.items.slice(0, 200).map((item) => ({ item, html: escape(item.label) }));
-    return fuzzysort
-      .go(query, req.items, { keys: ['label', 'search'], limit: 100, threshold: 0.2 })
-      .map((r) => ({ item: r.obj, html: r[0].highlight('<mark>', '</mark>') || escape(r.obj.label) }));
+    // orderless: space-separated terms, any order; !x excludes, =x literal, ~x flex
+    return orderless(query, req.items).map((r) => ({ item: r.item, html: highlight(r.item.label, r.ranges) }));
   });
 
-  function escape(s: string) {
-    return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  }
 
   $effect(() => {
     if (req) {

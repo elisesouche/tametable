@@ -142,6 +142,7 @@ struct CreateBody {
 
 async fn create_record(State(s): State<AppState>, Json(b): Json<CreateBody>) -> ApiResult<Value> {
     let mut v = s.vault.write().await;
+    let before = hashes(&v);
     let id = match (&b.parent, &b.kind) {
         (Some(p), _) => v.create_child(p, &b.title, &b.body)?,
         (None, Some(k)) => v.create(k, &b.title, &b.body)?,
@@ -152,11 +153,15 @@ async fn create_record(State(s): State<AppState>, Json(b): Json<CreateBody>) -> 
             ));
         }
     };
+    announce(&s, &before, &v, None);
     Ok(Json(json!({ "id": id })))
 }
 
 async fn delete_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
-    s.vault.write().await.delete(&q.id)?;
+    let mut v = s.vault.write().await;
+    let before = hashes(&v);
+    v.delete(&q.id)?;
+    announce(&s, &before, &v, None);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -168,7 +173,9 @@ struct RenameBody {
 
 async fn rename_record(State(s): State<AppState>, Json(b): Json<RenameBody>) -> ApiResult<Value> {
     let mut v = s.vault.write().await;
+    let before = hashes(&v);
     let (new_id, n) = v.rename(&b.id, &b.new_id)?;
+    announce(&s, &before, &v, Some((&b.id, &new_id)));
     Ok(Json(json!({ "rewrites": n, "id": new_id })))
 }
 
@@ -179,7 +186,10 @@ struct MoveBody {
 }
 
 async fn move_record(State(s): State<AppState>, Json(b): Json<MoveBody>) -> ApiResult<Value> {
-    s.vault.write().await.move_kind(&b.id, &b.kind)?;
+    let mut v = s.vault.write().await;
+    let before = hashes(&v);
+    v.move_kind(&b.id, &b.kind)?;
+    announce(&s, &before, &v, None);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -192,8 +202,10 @@ struct FieldBody {
 
 async fn set_field(State(s): State<AppState>, Json(b): Json<FieldBody>) -> ApiResult<Value> {
     let mut v = s.vault.write().await;
+    let before = hashes(&v);
     let value = b.value.filter(|x| !x.is_null());
     let hash = v.set_field(&b.id, &b.key, value.as_ref())?;
+    announce(&s, &before, &v, None);
     Ok(Json(json!({ "hash": hash })))
 }
 
@@ -227,17 +239,21 @@ async fn scene_graph(State(s): State<AppState>) -> Json<Value> {
     Json(json!(s.vault.read().await.scene_graph()))
 }
 
+async fn link_graph(State(s): State<AppState>) -> Json<Value> {
+    Json(json!({ "edges": s.vault.read().await.link_graph() }))
+}
+
 async fn issues(State(s): State<AppState>) -> Json<Value> {
     Json(json!(s.vault.read().await.issues))
 }
 
-/// Places with `geo: [lat, lon]` as GeoJSON, with the records referring to them.
+/// Records with `geo: [lat, lon]` (places, and any other kind given a
+/// location) as GeoJSON, with the records referring to them.
 async fn places(State(s): State<AppState>) -> Json<Value> {
     let v = s.vault.read().await;
     let features: Vec<Value> = v
         .records
         .values()
-        .filter(|r| r.kind == "place")
         .filter_map(|r| {
             let geo = r.fields.get("geo")?.as_array()?;
             let lat = geo.first()?.as_f64()?;
@@ -251,7 +267,7 @@ async fn places(State(s): State<AppState>) -> Json<Value> {
                 "type": "Feature",
                 "geometry": {"type": "Point", "coordinates": [lon, lat]},
                 "properties": {
-                    "id": r.id, "title": r.title,
+                    "id": r.id, "title": r.title, "kind": r.kind,
                     "address": r.fields.get("address"),
                     "related": related,
                 }
@@ -316,6 +332,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/record/attach", post(attach))
         .route("/backlinks", get(backlinks))
         .route("/graph/scenes", get(scene_graph))
+        .route("/graph/links", get(link_graph))
         .route("/places", get(places))
         .route("/geocode", get(geocode_search))
         .route("/issues", get(issues))
@@ -339,6 +356,44 @@ fn hashes(v: &Vault) -> HashMap<String, String> {
         .iter()
         .map(|(k, r)| (k.clone(), r.hash.clone()))
         .collect()
+}
+
+/// The `changed` WebSocket message: records whose hash differs from `before`,
+/// and records that disappeared. `renamed` (old id, new id) lets clients
+/// showing the old id follow it.
+fn change_message(
+    before: &HashMap<String, String>,
+    v: &Vault,
+    renamed: Option<(&str, &str)>,
+) -> Value {
+    let after = hashes(v);
+    let changed: Vec<&String> = after
+        .iter()
+        .filter(|(k, h)| before.get(*k) != Some(*h))
+        .map(|(k, _)| k)
+        .collect();
+    let deleted: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    let mut msg = json!({"type": "changed", "changed": changed, "deleted": deleted});
+    if let Some((from, to)) = renamed {
+        let mut m = serde_json::Map::new();
+        m.insert(from.to_string(), Value::from(to));
+        msg["renamed"] = Value::Object(m);
+    }
+    msg
+}
+
+/// Tell clients what an API mutation changed. The mutation reloads the vault
+/// itself, so the watcher event that follows finds no difference: without this,
+/// an open editor would never reload a record the API wrote (geo, renames…).
+fn announce(
+    s: &AppState,
+    before: &HashMap<String, String>,
+    v: &Vault,
+    renamed: Option<(&str, &str)>,
+) {
+    let _ = s
+        .events
+        .send(change_message(before, v, renamed).to_string());
 }
 
 /// Watch the vault folder; on change, reload and broadcast what changed.
@@ -371,17 +426,9 @@ fn spawn_watcher(state: AppState, root: PathBuf) -> anyhow::Result<Box<dyn std::
             if v.reload().is_err() {
                 continue;
             }
-            let after = hashes(&v);
+            let msg = change_message(&before, &v, None);
             drop(v);
-            let changed: Vec<&String> = after
-                .iter()
-                .filter(|(k, h)| before.get(*k) != Some(*h))
-                .map(|(k, _)| k)
-                .collect();
-            let deleted: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
-            let _ = state.events.send(
-                json!({"type": "changed", "changed": changed, "deleted": deleted}).to_string(),
-            );
+            let _ = state.events.send(msg.to_string());
         }
     });
     // Dropping the debouncer closes the channel, which ends the task above.

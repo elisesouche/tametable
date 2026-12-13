@@ -62,6 +62,7 @@ export interface PlaceFeature {
   properties: {
     id: string;
     title: string;
+    kind: string;
     address: string | null;
     related: { id: string; title: string; kind: string }[];
   };
@@ -75,3 +76,8 @@ export type Issue =
   | { type: 'frontmatter-error'; id: string; error: string }
   | { type: 'cycle'; ids: string[] }
   | { type: 'isolated-scene'; id: string };
+
+export interface LinkEdge {
+  from: string;
+  to: string;
+}

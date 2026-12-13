@@ -65,8 +65,9 @@ web/                      Svelte 5 + TS + Vite 8
   src/lib/links.ts        pure link and path helpers (unit-tested in links.test.ts)
   src/lib/cm/             CodeMirror: wikilinks.ts, decor.ts (images, frontmatter),
                           vimsetup.ts (global Vim actions), theme.ts
-  src/components/         App, Editor, RecordHeader, Info, Tree, Graph, Map,
-                          Palette, WhichKey
+  src/components/         App (layout), Editor, RecordHeader, Info (backlinks),
+                          Tree, Graph (scene DAG), RecordGraph (record graph,
+                          also the local graph), Map, Palette, WhichKey
   e2e/smoke.mjs           Playwright browser smoke test (see Testing)
 ```
 
@@ -119,9 +120,9 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Reloads.** Every mutation, and every watcher event, triggers a full `Vault::reload()`. That's fine at this scale (about 50 records). Optimize only if a vault gets large.
 - **API.**
   - Ids contain `/`, so the API takes ids as **query parameters** (`/api/record?id=police/audition`), not path segments.
-  - Endpoints: `GET /api/records|config|graph/scenes|places|issues|backlinks?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach}`; `GET /files/*` (raw vault files); `GET /ws`.
+  - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach}`; `GET /files/*` (raw vault files); `GET /ws`.
 - **WebSocket.**
-  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids]}`.
+  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field) broadcast their own diff (`announce`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
   - Clients may send `{"type":"focus","id"}`, which is re-broadcast. It is meant for an Emacs follow mode. The UI sends it but doesn't act on incoming ones yet.
 
 ## Frontend notes
@@ -129,6 +130,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **The store** (`store.svelte.ts`) is the single source of UI state.
   - Panels register `store.focusers[panel]` so commands can move focus between them.
   - `store.pick(prompt, items)` and `await store.ask(prompt)` drive the palette (a fuzzy list, or a text prompt).
+- **Layout** (from the user's mockup): left pane = tabs `tree scenes graph map` (`store.layout.tab`); right = the editor over a toggleable panel, `backlinks` (Info) or `local` (RecordGraph local), `store.layout.side`. `store.focus(p)` reveals the panel. Split fractions and toggles persist in localStorage (`tametable.layout`). Hidden tabs stay mounted (`display: none`), so cytoscape/maplibre components must relayout or refit when their size goes from 0 (ResizeObserver).
 - **Keys.**
   - `installKeys()` handles `SPC` outside the editor. Inside CodeMirror, `vimsetup.ts` maps `<Space>` to the same `startLeader()`.
   - Commands live in one list in `commands.ts`, and which-key derives from it. Add commands there.
@@ -142,10 +144,16 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - It autosaves 700 ms after the last change, and `:w` saves too.
   - Each record gets a fresh `EditorState`, so undo history is per record.
   - It saves before switching records if dirty, and reloads live on external changes when not dirty.
+  - No `basicSetup`: the extensions are listed by hand in `Editor.svelte`. The vim plugin hides the native selection, so `drawSelection()` is **required** (without it nothing shows a selection). Markdown is GFM (`markdownLanguage`).
+  - Vim's unnamed register is mirrored to the system clipboard (`syncClipboard` in `vimsetup.ts`), like Doom's evil.
 - **MapLibre 6** must be told where its worker is: `setWorkerUrl(import 'maplibre-gl/dist/maplibre-gl-worker.mjs?url')`. Without it, "Worker failed to load" errors appear in a production build.
   - Tiles are OSM raster from `tile.openstreetmap.org` (fine for personal use).
   - StreetView is a link-out URL, so no API key is needed.
+- **Finders** (palette, `[[` completion) use `lib/orderless.ts` (unit-tested): Emacs orderless semantics, accent/case folding, `!` `=` `~` dispatchers. `fuzzysort` is no longer imported (still in package.json).
+- **Commands:** `M-x` (any focus) and `SPC :` open `commandPalette()`, built from the same `commands()` list as which-key.
+- **Theme: Modus Operandi**, the user's Emacs theme (`doom-theme 'modus-operandi`, default palette). Colours are CSS variables in `app.css`, each commented with its Modus name; keep to that palette. Exceptions with literal hex values: the kind colours in `RecordGraph.svelte` and the map pins in `Map.svelte`. Fonts follow their Emacs config (JetBrainsMono Nerd Font; Latin Modern Sans, not installed, falls back).
 - **Graph:** Cytoscape + `cytoscape-elk`, a layered layout, left to right, with acts as compound nodes. Cytoscape's typings need `as cytoscape.NodeSingular` casts for `.position()`.
+  - Graph effects must track only the graph data and call `untrack(render)`: `render()` reads `store.current`, and re-rendering on navigation relaid the scene DAG out on every click (it jumped to a corner). Both graphs also skip relayout when their elements are unchanged (autosaves refresh the store).
 - **TypeScript is pinned to ^6.** v7 is the Go port, and svelte-check doesn't support it yet.
 
 ## The Plérôme vault
@@ -155,7 +163,7 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 - Original wording kept; only Org→Markdown syntax changed. Content was split into records and linked with `[[id]]` and ref keys.
 - Act 1 scenes form a DAG, with labelled `next` edges.
 - Material that Claude had written in the sources (canon notes, design dossier, Act 2 plan and Egypt brainstorm, the Clos Bataille proposal, the guest list) was removed from the vault at the user's request. It sits in `.tametable/trash/` of the vault.
-- **Locations:** a place is `address` (text) + `geo: [lat, lon]`. Every place except `appartement-de-castelcerf` (no address in the sources) has an address, and `geo` was filled with `tametable geocode`.
+- **Locations:** a place is `address` (text) + `geo: [lat, lon]`. Any record kind may carry `geo`; `/api/places` returns every located record with its `kind`, and the map colours pins by kind (`lib/kinds.ts`). Every place except `appartement-de-castelcerf` (no address in the sources) has an address, and `geo` was filled with `tametable geocode`.
 
 ## Testing
 
@@ -166,7 +174,7 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
   - It ran with 18/18 checks passing: finder, which-key, link conceal/follow/back, autosave with `[[` completion, live external reload, the conflict banner, create place + map pin, rename rewriting links, and no console errors.
 - **Shell gotchas in this environment:**
   - The tool's safety check refuses `rm -rf "$VAR/…"`. Make fresh directories (`…-2`, `…-3`) instead of deleting them.
-  - `pkill -f pattern` can match its own shell (exit 144). Prefer `fuser -k <port>/tcp`.
+  - `pkill -f pattern` can match its own shell (exit 144). `fuser` is not installed; use `nix shell nixpkgs#psmisc -c fuser -k <port>/tcp`. The tool's safety check may also refuse killing processes: then use a fresh port and ask the user to stop the old server.
 
 ## Known gaps / TODO
 

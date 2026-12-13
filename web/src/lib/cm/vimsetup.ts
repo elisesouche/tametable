@@ -32,4 +32,21 @@ export function setupVim() {
   Vim.mapCommand('<Tab>', 'action', 'ttForward', {}, { context: 'normal' });
   Vim.defineEx('write', 'w', () => save());
   Vim.map('jk', '<Esc>', 'insert');
+  syncClipboard();
+}
+
+/**
+ * Like Doom (evil with select-enable-clipboard): what lands in the unnamed
+ * register (y, d, c, x…) is also copied to the system clipboard. Named
+ * registers ("a…"z) and the black hole ("_) stay private.
+ */
+function syncClipboard() {
+  const rc = Vim.getRegisterController();
+  const push = rc.pushText.bind(rc);
+  rc.pushText = (name, operator, text, linewise, blockwise) => {
+    push(name, operator, text, linewise, blockwise);
+    if ((!name || name === '"' || name === '+' || name === '*') && text) {
+      navigator.clipboard?.writeText(rc.unnamedRegister.toString()).catch(() => {});
+    }
+  };
 }

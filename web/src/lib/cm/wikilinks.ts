@@ -3,7 +3,7 @@
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import { RangeSetBuilder, StateEffect, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
-import fuzzysort from 'fuzzysort';
+import { orderless } from '../orderless';
 import { linkLabel, parseLinks, resolve, type ParsedLink } from '../links';
 import type { Summary } from '../types';
 
@@ -100,7 +100,7 @@ function completion(opts: WikilinkOptions) {
     const close = after === ']]' ? '' : ']]';
     const all = [...opts.records().values()];
     const ranked = query
-      ? fuzzysort.go(query, all, { keys: ['title', 'id', (r) => r.aliases.join(' ')], limit: 40 }).map((x) => x.obj)
+      ? orderless(query, all.map((r) => ({ label: r.title, search: [r.id, ...r.aliases].join(' '), r })), 40).map((x) => x.item.r)
       : all.slice(0, 40);
     return {
       from,

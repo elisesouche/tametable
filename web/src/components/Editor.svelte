@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { EditorState } from '@codemirror/state';
-  import { EditorView, keymap } from '@codemirror/view';
+  import {
+    crosshairCursor, drawSelection, dropCursor, EditorView, highlightSpecialChars, keymap, rectangularSelection,
+  } from '@codemirror/view';
+  import { bracketMatching } from '@codemirror/language';
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-  import { markdown } from '@codemirror/lang-markdown';
+  import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { vim } from '@replit/codemirror-vim';
   import { api, ApiError } from '../lib/api';
   import { dirname, isImage, relpath, resolve } from '../lib/links';
@@ -58,7 +61,14 @@
     history(),
     keymap.of([...defaultKeymap, ...historyKeymap]),
     EditorView.lineWrapping,
-    markdown(),
+    // the vim plugin hides the native selection: it relies on drawSelection
+    drawSelection(),
+    dropCursor(),
+    highlightSpecialChars(),
+    rectangularSelection(),
+    crosshairCursor(),
+    bracketMatching(),
+    markdown({ base: markdownLanguage }), // GFM: tables, task lists, ~~strike~~
     highlight,
     theme,
     wikilinks({ records: () => store.byId, follow }),

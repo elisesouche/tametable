@@ -6,19 +6,21 @@ export const theme = EditorView.theme(
   {
     '&': { height: '100%', color: 'var(--fg)', backgroundColor: 'var(--bg)', fontSize: '15px' },
     '.cm-scroller': { fontFamily: 'var(--font-text)', lineHeight: '1.6', padding: '0 0 40vh' },
-    '.cm-content': { maxWidth: '46rem', margin: '0 auto', padding: '1rem 1.5rem', caretColor: 'var(--accent)' },
+    '.cm-content': { maxWidth: '46rem', margin: '0 auto', padding: '1rem 1.5rem', caretColor: 'var(--cursor)' },
     '.cm-gutters': { display: 'none' },
     '&.cm-focused': { outline: 'none' },
     '.cm-activeLine': { backgroundColor: 'transparent' },
     '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--sel) !important' },
-    '.cm-fat-cursor': { background: 'var(--accent) !important', color: 'var(--bg) !important' },
-    '&:not(.cm-focused) .cm-fat-cursor': { background: 'none !important', outline: 'solid 1px var(--accent)' },
+    '.cm-fat-cursor': { background: 'var(--cursor) !important', color: 'var(--bg) !important' },
+    '&:not(.cm-focused) .cm-fat-cursor': { background: 'none !important', outline: 'solid 1px var(--cursor) !important' },
+    '.cm-cursor': { borderLeftColor: 'var(--cursor)' },
+    '.cm-matchingBracket': { backgroundColor: 'var(--completion)', outline: 'none' },
     '.cm-panels': { background: 'var(--bg-alt)', color: 'var(--fg)', borderTop: '1px solid var(--border)' },
     '.cm-tooltip': { background: 'var(--bg-alt)', border: '1px solid var(--border)' },
-    '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--sel)', color: 'var(--fg)' },
+    '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--completion)', color: 'var(--fg)' },
     '.cm-completionDetail': { color: 'var(--muted)', marginLeft: '1em', fontStyle: 'normal' },
   },
-  { dark: true },
+  { dark: false },
 );
 
 export const highlight = syntaxHighlighting(

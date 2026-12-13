@@ -21,6 +21,9 @@
     rec?.kind === 'scene' ? store.graph.edges.filter((e) => e.to === rec.id).map((e) => e.from) : [],
   );
 
+  /** Records with a pin on the map. */
+  const located = $derived(new Set(store.places.map((p) => p.properties.id)));
+
   const plainFields = $derived(
     Object.entries(rec?.fields ?? {}).filter(([k]) => !HIDDEN.has(k) && !refKeys.has(k)),
   );
@@ -56,15 +59,19 @@
         <span class="field"><b>{key}</b>
           {#each items as it}
             <button class="chip" class:broken={!it.id} title={it.label ?? it.target}
-              onclick={() => it.id && store.open(it.id)}>{it.title}{#if it.label}<i> · {it.label}</i>{/if}</button>
+              onclick={() => it.id && store.open(it.id)}>{it.title}{#if it.label}<i> · {it.label}</i>{/if}</button>{#if it.id && located.has(it.id)}<button class="loc" title="Show {it.title} on the map" onclick={() => store.showOnMap(it.id!)}>⌖</button>{/if}
           {/each}
         </span>
       {/each}
       {#each plainFields as [k, v]}
-        <span class="field"><b>{k}</b> {show(v)}</span>
+        {#if k === 'address' && Array.isArray(rec.fields.geo)}
+          <span class="field"><b>{k}</b> <button class="chip" title="Show on the map (SPC m m)" onclick={() => store.showOnMap(rec.id)}>{show(v)}</button></span>
+        {:else}
+          <span class="field"><b>{k}</b> {show(v)}</span>
+        {/if}
       {/each}
       {#if Array.isArray(rec.fields.geo)}
-        <span class="field"><b>geo</b> {show(rec.fields.geo)}</span>
+        <span class="field"><b>geo</b> <button class="chip" title="Show on the map (SPC m m)" onclick={() => store.showOnMap(rec.id)}>⌖ {show(rec.fields.geo)}</button></span>
       {/if}
       {#each rec.tags as t}<span class="tag">#{t}</span>{/each}
     </div>
@@ -82,6 +89,8 @@
   .fields { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-top: .35rem; font-size: .85rem; }
   .field b { color: var(--muted); font-weight: 500; margin-right: .25rem; }
   .chip { color: var(--link); margin-right: .35rem; }
+  .loc { color: var(--muted); margin: 0 .5rem 0 -.2rem; }
+  .loc:hover { color: var(--link); }
   .chip.broken { color: var(--error); text-decoration: line-through; }
   .chip i { color: var(--muted); font-style: normal; }
   .tag { color: var(--h2); }

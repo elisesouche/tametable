@@ -155,12 +155,32 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | Keys | |
 |---|---|
 | `SPC SPC`, `SPC f f` | find record (`SPC f s/p/c/j/n/e/h`: by kind) |
+| `M-x`, `SPC :` | run any command by name |
 | `gd`, click | follow link; `C-o` / `C-i` back / forward |
-| `SPC n n`, `SPC n c` | new record, new sub-note |
+| `SPC n n`, `SPC n c`, `SPC n s` | new record, new sub-note, new scene after this one |
+| `SPC r l` | link this scene to a next scene |
 | `SPC r r/m/d` | rename (rewrites links), move kind, delete (to `.tametable/trash`) |
-| `SPC w h/j/k/l` | move between panels; `SPC t t/i/g/m` toggle them |
-| `SPC m p`, `SPC m s` | place the current place's pin by clicking the map, StreetView |
+| `SPC w h/j/k/l` | move between the left pane, the editor and the panel under it |
+| `SPC [`, `SPC ]` | previous / next tab of the left pane (Records, Scenes, Graph, Map) |
+| `SPC o t/s/g/m/e/b/l` | open records, scenes, graph, map, editor, backlinks, local graph |
+| `SPC t t`, `SPC t b`, `SPC t l` | toggle the left pane, the backlinks panel, the local graph panel |
+| `SPC m a`, `SPC m g` | search an address (OpenStreetMap) / use the `address` field, and set the location |
+| `SPC m m`, `SPC m p`, `SPC m s` | show this record on the map, place its pin by clicking the map, StreetView |
 | `SPC c i` | vault issues |
 
-The scene graph: `h/l` follow edges, `j/k` within a column, `Enter` opens.
-The map: `n/p` cycles pins, `Enter` opens. The tree: `j/k`, `Enter`, `n r m d`.
+The layout: the editor sits top right, with a toggleable panel under it
+(backlinks and outline, or the local graph); everything else is a tab of the
+left pane. Drag the dividers to resize; the layout is remembered.
+
+The scene graph: `h/l` follow edges, `j/k` within a column, `Enter` opens, `a` adds
+a scene after the selected one, `c` links the selected scene to another.
+The record graph and local graph: `n/p` walk the current record's neighbours,
+`Enter` opens, `f` fits, `c` centres; `+/-` change the local graph's depth.
+The map: any record with a `geo` gets a pin in its kind's colour; hover for details,
+names show from zoom 12. `n/p` cycles pins, `Enter` opens. The ⌖ next to an
+address or a located ref in the record header shows it on the map. The tree:
+`j/k`, `Enter`, `n r m d`.
+
+The finders match like Emacs' orderless: space-separated terms in any order,
+accents and case ignored, regexps allowed; `!x` excludes, `=x` is literal,
+`~x` is flex.

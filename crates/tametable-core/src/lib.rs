@@ -8,4 +8,4 @@ pub mod vault;
 
 pub use config::Config;
 pub use recents::Recents;
-pub use vault::{Issue, Record, SceneGraph, Vault, VaultError};
+pub use vault::{Issue, LinkEdge, Record, SceneGraph, Vault, VaultError};

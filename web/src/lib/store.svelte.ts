@@ -1,7 +1,44 @@
 import { api } from './api';
-import type { Config, FullRecord, Issue, PlaceFeature, SceneGraph, Summary } from './types';
+import type { Config, FullRecord, Issue, LinkEdge, PlaceFeature, SceneGraph, Summary } from './types';
 
-export type Panel = 'tree' | 'editor' | 'info' | 'graph' | 'map';
+/** Tabs of the left pane. */
+export type Tab = 'tree' | 'scenes' | 'graph' | 'map';
+/** Views of the panel under the editor. */
+export type Side = 'backlinks' | 'local';
+export type Panel = Tab | Side | 'editor';
+
+export const TABS: { id: Tab; label: string }[] = [
+  { id: 'tree', label: 'Records' },
+  { id: 'scenes', label: 'Scenes' },
+  { id: 'graph', label: 'Graph' },
+  { id: 'map', label: 'Map' },
+];
+export const SIDES: { id: Side; label: string }[] = [
+  { id: 'backlinks', label: 'Backlinks' },
+  { id: 'local', label: 'Local graph' },
+];
+export const isTab = (p: Panel): p is Tab => TABS.some((t) => t.id === p);
+export const isSide = (p: Panel): p is Side => SIDES.some((s) => s.id === p);
+
+/** What the layout remembers between visits (localStorage). */
+interface Layout {
+  tab: Tab;
+  side: Side | null;
+  left: boolean;
+  /** Width of the left pane and height of the editor, as fractions. */
+  splitX: number;
+  splitY: number;
+}
+const LAYOUT_KEY = 'tametable.layout';
+const DEFAULT_LAYOUT: Layout = { tab: 'tree', side: 'backlinks', left: true, splitX: 0.6, splitY: 0.63 };
+
+function loadLayout(): Layout {
+  try {
+    return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
 
 export interface PaletteItem {
   label: string;
@@ -29,6 +66,8 @@ class Store {
   records = $state<Summary[]>([]);
   byId = $derived(new Map(this.records.map((r) => [r.id, r])));
   graph = $state<SceneGraph>({ nodes: [], edges: [] });
+  /** Every resolved link between records (body links and refs). */
+  links = $state<LinkEdge[]>([]);
   places = $state<PlaceFeature[]>([]);
   issues = $state<Issue[]>([]);
 
@@ -39,9 +78,8 @@ class Store {
   forward: string[] = [];
 
   focused = $state<Panel>('editor');
-  /** The visible main tab; the tree is a sidebar, the rest are tabs. */
-  tab = $state<Exclude<Panel, 'tree'>>('editor');
-  shown = $state<Record<Panel, boolean>>({ tree: true, editor: true, info: true, graph: true, map: true });
+  /** Left pane: everything but the editor, as tabs. Right: the editor over a toggleable panel. */
+  layout = $state<Layout>(loadLayout());
   focusers: Partial<Record<Panel, () => void>> = {};
 
   palette = $state<PaletteRequest | null>(null);
@@ -54,14 +92,16 @@ class Store {
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   async refresh() {
-    const [records, graph, places, issues] = await Promise.all([
+    const [records, graph, links, places, issues] = await Promise.all([
       api.records(),
       api.scenes(),
+      api.links(),
       api.places(),
       api.issues(),
     ]);
     this.records = records;
     this.graph = graph;
+    this.links = links.edges;
     this.places = places.features;
     this.issues = issues;
   }
@@ -104,11 +144,45 @@ class Store {
     this.open(id, false);
   }
 
+  /** Show a panel (switching tab, opening the left pane or the side panel) and focus it. */
   focus(p: Panel) {
-    if (p === 'tree') this.shown.tree = true;
-    else this.tab = p;
+    if (isTab(p)) {
+      this.layout.tab = p;
+      this.layout.left = true;
+    } else if (isSide(p)) {
+      this.layout.side = p;
+    }
     this.focused = p;
     queueMicrotask(() => this.focusers[p]?.());
+  }
+
+  /** Show `s` under the editor, or hide the panel if it already shows `s`. */
+  toggleSide(s: Side) {
+    if (this.layout.side === s) {
+      this.layout.side = null;
+      if (this.focused === s) this.focus('editor');
+    } else {
+      this.layout.side = s;
+    }
+  }
+
+  /** Asks the map to show a record's location; `n` re-triggers the same id. */
+  mapFocus = $state<{ id: string; n: number } | null>(null);
+
+  /** Switch the left pane to the map (without taking keyboard focus) and fly to `id`. */
+  showOnMap(id: string) {
+    this.layout.left = true;
+    this.layout.tab = 'map';
+    this.mapFocus = { id, n: (this.mapFocus?.n ?? 0) + 1 };
+  }
+
+  toggleLeft() {
+    this.layout.left = !this.layout.left;
+    if (!this.layout.left && isTab(this.focused)) this.focus('editor');
+  }
+
+  saveLayout() {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout));
   }
 
   notify(msg: string) {
@@ -134,6 +208,12 @@ class Store {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'changed') {
         await this.refresh();
+        // the record shown was renamed (here or in another tab): follow it
+        const renamedTo: string | undefined = this.current ? msg.renamed?.[this.current] : undefined;
+        if (renamedTo && this.byId.has(renamedTo)) {
+          this.current = renamedTo;
+          history.replaceState(null, '', '#' + encodeURIComponent(renamedTo));
+        }
         for (const fn of this.listeners) fn(msg.changed, msg.deleted);
         if (this.current && msg.deleted.includes(this.current) && !this.byId.has(this.current)) {
           this.notify(`${this.current} was deleted`);

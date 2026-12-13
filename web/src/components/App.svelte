@@ -1,60 +1,101 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { installKeys, showIssues } from '../lib/commands';
-  import { store, type Panel } from '../lib/store.svelte';
+  import { SIDES, store, TABS, type Panel } from '../lib/store.svelte';
   import Editor from './Editor.svelte';
   import Graph from './Graph.svelte';
   import Info from './Info.svelte';
   import Map from './Map.svelte';
   import Palette from './Palette.svelte';
+  import RecordGraph from './RecordGraph.svelte';
   import RecordHeader from './RecordHeader.svelte';
   import Tree from './Tree.svelte';
   import WhichKey from './WhichKey.svelte';
 
   let error = $state<string | null>(null);
+  let main = $state<HTMLElement>();
+  let right = $state<HTMLElement>();
 
   onMount(() => {
     installKeys();
     store.init().catch((e) => (error = `Cannot reach the Tametable server: ${e.message}`));
   });
 
-  const cols = $derived(store.shown.tree ? '15rem minmax(0, 1fr)' : 'minmax(0, 1fr)');
-  const tabs = [
-    { id: 'editor', label: 'Editor' },
-    { id: 'info', label: 'Info' },
-    { id: 'graph', label: 'Graph' },
-    { id: 'map', label: 'Map' },
-  ] as const;
+  $effect(() => {
+    JSON.stringify(store.layout); // track every field
+    store.saveLayout();
+  });
+
+  const L = $derived(store.layout);
+  const cols = $derived(L.left ? `minmax(0, ${L.splitX}fr) 5px minmax(0, ${1 - L.splitX}fr)` : 'minmax(0, 1fr)');
+  const rows = $derived(L.side ? `minmax(0, ${L.splitY}fr) 5px minmax(0, ${1 - L.splitY}fr)` : 'minmax(0, 1fr)');
   const f = (p: Panel) => store.focused === p;
+
+  /** Drag a divider: `axis` x moves the left pane's edge, y the editor's bottom. */
+  function drag(axis: 'x' | 'y', e: PointerEvent) {
+    const box = (axis === 'x' ? main : right)!.getBoundingClientRect();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const t = axis === 'x' ? (ev.clientX - box.left) / box.width : (ev.clientY - box.top) / box.height;
+      const v = Math.min(0.85, Math.max(0.15, t));
+      if (axis === 'x') store.layout.splitX = v;
+      else store.layout.splitY = v;
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  }
 </script>
 
 {#if error}
   <div class="fatal">{error}</div>
 {:else}
-  <main style:grid-template-columns={cols}>
-    {#if store.shown.tree}
-      <aside class="panel" class:focused={f('tree')}><Tree /></aside>
-    {/if}
-    <section class="center">
+  <main bind:this={main} style:grid-template-columns={cols}>
+    <section class="left" class:hidden={!L.left}>
       <nav class="tabs">
-        {#each tabs as t (t.id)}
-          <button class:active={store.tab === t.id} onclick={() => store.focus(t.id)}>{t.label}</button>
+        {#each TABS as t (t.id)}
+          <button class:active={L.tab === t.id} onclick={() => store.focus(t.id)}>{t.label}</button>
         {/each}
       </nav>
-      <div class="panel editor" class:focused={f('editor')} class:hidden={store.tab !== 'editor'}>
+      <div class="panel tree" class:focused={f('tree')} class:hidden={L.tab !== 'tree'}><Tree /></div>
+      <div class="panel" class:focused={f('scenes')} class:hidden={L.tab !== 'scenes'}><Graph /></div>
+      <div class="panel" class:focused={f('graph')} class:hidden={L.tab !== 'graph'}><RecordGraph /></div>
+      <div class="panel" class:focused={f('map')} class:hidden={L.tab !== 'map'}><Map /></div>
+    </section>
+    {#if L.left}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="gutter x" onpointerdown={(e) => drag('x', e)}></div>
+    {/if}
+    <section class="right" bind:this={right} style:grid-template-rows={rows}>
+      <div class="panel editor" class:focused={f('editor')}>
         <RecordHeader />
         <Editor />
       </div>
-      <div class="panel info" class:focused={f('info')} class:hidden={store.tab !== 'info'}><Info /></div>
-      <div class="panel" class:focused={f('graph')} class:hidden={store.tab !== 'graph'}><Graph /></div>
-      <div class="panel" class:focused={f('map')} class:hidden={store.tab !== 'map'}><Map /></div>
+      {#if L.side}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="gutter y" onpointerdown={(e) => drag('y', e)}></div>
+      {/if}
+      <div class="side" class:hidden={!L.side}>
+        <nav class="tabs">
+          {#each SIDES as s (s.id)}
+            <button class:active={L.side === s.id} onclick={() => store.focus(s.id)}>{s.label}</button>
+          {/each}
+          <button class="close" title="Hide (SPC t b / SPC t l)" onclick={() => (store.layout.side = null)}>×</button>
+        </nav>
+        <div class="panel" class:focused={f('backlinks')} class:hidden={L.side !== 'backlinks'}><Info /></div>
+        <div class="panel" class:focused={f('local')} class:hidden={L.side !== 'local'}><RecordGraph local /></div>
+      </div>
     </section>
   </main>
   <footer>
     <span class="game">{store.config?.game ?? ''}</span>
     <span>{store.records.length} records</span>
     {#if store.issues.length}<button class="issues" onclick={showIssues}>{store.issues.length} issue(s)</button>{/if}
-    <span class="hint"><kbd>SPC</kbd> commands · <kbd>SPC SPC</kbd> find · <kbd>gd</kbd> follow · <kbd>C-o</kbd> back</span>
+    <span class="hint"><kbd>SPC</kbd> commands · <kbd>SPC SPC</kbd> find · <kbd>gd</kbd> follow · <kbd>C-o</kbd> back · <kbd>SPC [ ]</kbd> tabs</span>
   </footer>
   <Palette />
   <WhichKey />
@@ -63,16 +104,23 @@
 
 <style>
   main { display: grid; height: calc(100vh - 1.6rem); }
-  .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .left, .side { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .left { background: var(--bg-alt); }
+  .right { display: grid; min-width: 0; min-height: 0; }
   .tabs { display: flex; background: var(--bg-alt); border-bottom: 1px solid var(--border); }
   .tabs button { padding: .3rem .9rem; font-size: .8rem; color: var(--muted); border-bottom: 2px solid transparent; }
   .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
-  .panel { position: relative; min-height: 0; flex: 1; border: 1px solid transparent; border-right-color: var(--border); }
+  .tabs .close { margin-left: auto; padding: .3rem .7rem; }
+  .tabs .close:hover { color: var(--fg); }
+  .panel { position: relative; min-width: 0; min-height: 0; flex: 1; border: 1px solid transparent; }
   .panel.focused { border-color: var(--accent-dim); }
-  .panel.hidden { display: none; }
-  .editor { display: flex; flex-direction: column; }
-  .info { background: var(--bg-alt); }
-  aside { background: var(--bg-alt); overflow: hidden; }
+  .hidden { display: none !important; }
+  .editor { display: flex; flex-direction: column; background: var(--bg); }
+  .side .panel { background: var(--bg-alt); }
+  .gutter { background: var(--border); }
+  .gutter:hover, .gutter:active { background: var(--accent-dim); }
+  .gutter.x { cursor: col-resize; }
+  .gutter.y { cursor: row-resize; }
   footer { height: 1.6rem; display: flex; gap: 1rem; align-items: center; padding: 0 .75rem; font-size: .75rem; background: var(--bg-alt); border-top: 1px solid var(--border); color: var(--muted); }
   .game { color: var(--accent); text-transform: capitalize; }
   .issues { color: var(--warn); }
