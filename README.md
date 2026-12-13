@@ -124,6 +124,9 @@ Everything runs from the Nix dev shell (`nix develop`, or `direnv allow`).
 pnpm --dir web install && pnpm --dir web build
 cargo run -p tametable-cli -- serve ~/documents/ttrpg/Nephilim/plerome-vault
 
+# fill `geo` from each place's `address` (sends the address text to OpenStreetMap Nominatim)
+cargo run -p tametable-cli -- geocode ~/documents/ttrpg/Nephilim/plerome-vault --dry-run
+
 # report broken links, layout problems, scene cycles
 cargo run -p tametable-cli -- check ~/documents/ttrpg/Nephilim/plerome-vault
 ```

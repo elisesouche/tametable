@@ -51,6 +51,11 @@ export const api = {
     call<{ current: string; recent: { path: string; name: string; valid: boolean }[] }>('GET', '/api/vaults'),
   openVault: (path: string, create = false) =>
     call<{ path: string }>('POST', '/api/vault/open', { path, create }),
+  geocode: (q: string) =>
+    call<{ results: { label: string; lat: number; lon: number; kind: string }[] }>(
+      'GET',
+      `/api/geocode?q=${encodeURIComponent(q)}`,
+    ),
 };
 
 /** URL of a vault file. */

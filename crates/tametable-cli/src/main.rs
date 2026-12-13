@@ -36,6 +36,18 @@ enum Cmd {
         #[arg(default_value = ".")]
         vault: PathBuf,
     },
+    /// Look up `geo` from the `address` of records that have one, using
+    /// OpenStreetMap Nominatim. Only the address text is sent to that service.
+    Geocode {
+        #[arg(default_value = ".")]
+        vault: PathBuf,
+        /// Also replace a `geo` that is already set.
+        #[arg(long)]
+        force: bool,
+        /// Show what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Rename a record and rewrite every link to it.
     Rename {
         id: String,
@@ -95,6 +107,38 @@ async fn main() -> anyhow::Result<()> {
             if !v.issues.is_empty() {
                 println!("{} issue(s)", v.issues.len());
                 std::process::exit(1);
+            }
+        }
+        Cmd::Geocode {
+            vault,
+            force,
+            dry_run,
+        } => {
+            let mut v = Vault::open(&vault)?;
+            let mut todo: Vec<(String, String)> = v
+                .records
+                .values()
+                .filter(|r| force || !r.fields.contains_key("geo"))
+                .filter_map(|r| {
+                    Some((r.id.clone(), r.fields.get("address")?.as_str()?.to_string()))
+                })
+                .collect();
+            todo.sort();
+            for (id, address) in todo {
+                let hits = tametable_server::geocode::search_blocking(&address, 1)
+                    .map_err(anyhow::Error::msg)?;
+                let Some(h) = hits.first() else {
+                    println!("{id}: no result for \"{address}\"");
+                    continue;
+                };
+                println!("{id}: {:.5}, {:.5}  {}", h.lat, h.lon, h.label);
+                if !dry_run {
+                    let geo = serde_json::json!([
+                        (h.lat * 1e5).round() / 1e5,
+                        (h.lon * 1e5).round() / 1e5
+                    ]);
+                    v.set_field(&id, "geo", Some(&geo))?;
+                }
             }
         }
         Cmd::Rename { id, new_id, vault } => {

@@ -1,5 +1,7 @@
 //! HTTP + WebSocket server over a vault. Binds to localhost only.
 
+pub mod geocode;
+
 use axum::{
     Json, Router,
     body::Bytes,
@@ -259,6 +261,21 @@ async fn places(State(s): State<AppState>) -> Json<Value> {
     Json(json!({ "type": "FeatureCollection", "features": features }))
 }
 
+#[derive(Deserialize)]
+struct GeocodeQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+/// Address search (OpenStreetMap Nominatim): `{results: [{label, lat, lon, kind}]}`.
+async fn geocode_search(Query(q): Query<GeocodeQuery>) -> ApiResult<Value> {
+    let limit = q.limit.unwrap_or(6).clamp(1, 10);
+    match geocode::search(q.q, limit).await {
+        Ok(results) => Ok(Json(json!({ "results": results }))),
+        Err(e) => Err(ApiError(StatusCode::BAD_GATEWAY, json!({ "error": e }))),
+    }
+}
+
 async fn ws(State(s): State<AppState>, up: WebSocketUpgrade) -> Response {
     up.on_upgrade(move |socket| async move {
         let (mut tx, mut rx) = socket.split();
@@ -300,6 +317,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/backlinks", get(backlinks))
         .route("/graph/scenes", get(scene_graph))
         .route("/places", get(places))
+        .route("/geocode", get(geocode_search))
         .route("/issues", get(issues))
         .route("/vaults", get(list_vaults))
         .route("/vault/open", post(open_vault));

@@ -173,6 +173,7 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 - **Search:** no full-text search yet. `SPC s s` is not bound; it is planned with tantivy in M2.
 - **Focus messages:** incoming `focus` WebSocket messages are ignored by the UI.
 - **Place mini-map:** the planned mini-map in the place header was replaced by the main map flying to the place. The pin of the current place is draggable.
+- **Geocoding** goes through OpenStreetMap Nominatim, the only outbound call besides map tiles. It sends the query text only, runs when the user asks (`SPC m a` search, `SPC m g` from the `address` field, or `tametable geocode <vault> [--force] [--dry-run]`), at most 1 request per second, with an in-memory cache. The code is `crates/tametable-server/src/geocode.rs`; `GET /api/geocode?q=` serves the UI.
 - **Move and rename limits:** moving sub-notes between parents, and renaming `campaign`, are not supported (they are rejected).
 - **Graph labels** get small on wide DAGs. `f` in the graph panel refits.
 - **Security:** no auth. The server relies on binding to localhost; keep it that way.

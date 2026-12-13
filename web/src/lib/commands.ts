@@ -173,6 +173,36 @@ export async function switchVault() {
   store.pick('Switch vault', items);
 }
 
+/** Search OpenStreetMap for an address or place name and store the chosen hit as the record's `geo`. */
+async function locate(useAddress: boolean) {
+  const rec = store.currentRecord;
+  if (!rec) return store.notify('Open a record first');
+  const address = typeof rec.fields.address === 'string' ? rec.fields.address : '';
+  if (useAddress && !address) return store.notify('This record has no address field');
+  const query = useAddress ? address : await store.ask('Search an address or place (OpenStreetMap)', address || rec.title);
+  if (!query) return;
+  store.notify('Searching…');
+  await guard(async () => {
+    const { results } = await api.geocode(query);
+    if (!results.length) return store.notify(`No result for "${query}"`);
+    const round = (n: number) => Math.round(n * 1e5) / 1e5;
+    store.pick(
+      `Location for ${rec.title}`,
+      results.map((h) => ({
+        label: h.label,
+        hint: h.kind,
+        run: () =>
+          guard(async () => {
+            await api.setField(rec.id, 'geo', [round(h.lat), round(h.lon)]);
+            if (!address) await api.setField(rec.id, 'address', query);
+            store.notify('Location set');
+            store.focus('map');
+          }),
+      })),
+    );
+  });
+}
+
 function currentGeo(): [number, number] | null {
   const g = store.currentRecord?.fields.geo;
   return Array.isArray(g) && g.length >= 2 ? [Number(g[0]), Number(g[1])] : null;
@@ -221,6 +251,8 @@ export function commands(): Command[] {
         store.notify('Click on the map to place the pin (Esc cancels)');
       },
     },
+    { keys: 'm a', label: 'Search an address and set the location', run: () => locate(false) },
+    { keys: 'm g', label: 'Locate from this record\'s address field', run: () => locate(true) },
     {
       keys: 'm s',
       label: 'Open StreetView here',
