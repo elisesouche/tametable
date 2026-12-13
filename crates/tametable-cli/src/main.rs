@@ -1,5 +1,3 @@
-mod import;
-
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -44,15 +42,6 @@ enum Cmd {
         new_id: String,
         #[arg(long, default_value = ".")]
         vault: PathBuf,
-    },
-    /// Import an Org-mode campaign folder into a new vault (the source is
-    /// only read).
-    ImportOrg {
-        src: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long, default_value = "nephilim")]
-        game: String,
     },
 }
 
@@ -101,10 +90,6 @@ async fn main() -> anyhow::Result<()> {
             let mut v = Vault::open(&vault)?;
             let (new_id, n) = v.rename(&id, &new_id)?;
             println!("{id} -> {new_id}, {n} link(s) rewritten");
-        }
-        Cmd::ImportOrg { src, out, game } => {
-            let report = import::import_org(&src, &out, &game)?;
-            print!("{report}");
         }
     }
     Ok(())
