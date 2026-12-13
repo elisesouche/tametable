@@ -1,0 +1,42 @@
+/* doom-one-ish palette */
+:root {
+  --bg: #282c34;
+  --bg-alt: #21242b;
+  --bg-hover: #2c313a;
+  --fg: #bbc2cf;
+  --fg-dim: #9ca3b0;
+  --muted: #6b7280;
+  --border: #3a3f4b;
+  --sel: #3e4451;
+  --accent: #c678dd;
+  --accent-dim: #8b5a9c;
+  --link: #51afef;
+  --h1: #c678dd;
+  --h2: #ecbe7b;
+  --h3: #98be65;
+  --code: #da8548;
+  --error: #ff6c6b;
+  --warn: #ecbe7b;
+  --warn-bg: #4a3f2a;
+  --node: #2f343f;
+  --node-played: #23262d;
+  --edge: #5b6270;
+  --font-text: 'Iosevka Aile', 'Inter', system-ui, sans-serif;
+  --font-mono: 'Iosevka', 'JetBrains Mono', ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--font-text); }
+#app { height: 100%; }
+button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+kbd { font-family: var(--font-mono); color: var(--fg-dim); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+/* editor: links, frontmatter, images */
+.cm-wl { color: var(--link); cursor: pointer; border-bottom: 1px dotted var(--link); }
+.cm-wl-embed::before { content: '↳ '; }
+.cm-wl-broken, .cm-wl-raw.cm-wl-broken { color: var(--error); border-bottom-color: var(--error); }
+.cm-wl-raw { color: var(--link); }
+.cm-frontmatter { color: var(--muted); font-family: var(--font-mono); font-size: .85em; background: var(--bg-alt); }
+.cm-inline-image img { max-width: 100%; max-height: 22rem; border-radius: 4px; margin: .3rem 0; }

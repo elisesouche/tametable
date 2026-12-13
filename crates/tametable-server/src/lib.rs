@@ -1,0 +1,382 @@
+//! HTTP + WebSocket server over a vault. Binds to localhost only.
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Query, State, WebSocketUpgrade, ws::Message},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tametable_core::{Vault, VaultError, vault::Record};
+use tokio::sync::{RwLock, broadcast};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub vault: Arc<RwLock<Vault>>,
+    pub events: broadcast::Sender<String>,
+}
+
+pub struct ServeOptions {
+    pub addr: SocketAddr,
+    /// Built frontend (`web/dist`); not served when missing.
+    pub web_dir: Option<PathBuf>,
+}
+
+struct ApiError(StatusCode, Value);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(self.1)).into_response()
+    }
+}
+
+impl From<VaultError> for ApiError {
+    fn from(e: VaultError) -> Self {
+        let msg = e.to_string();
+        match e {
+            VaultError::NotFound(_) => ApiError(StatusCode::NOT_FOUND, json!({"error": msg})),
+            VaultError::Exists(_) => ApiError(StatusCode::CONFLICT, json!({"error": msg})),
+            VaultError::UnknownKind(_) | VaultError::InvalidId(_) => {
+                ApiError(StatusCode::BAD_REQUEST, json!({"error": msg}))
+            }
+            VaultError::Conflict { current, hash } => ApiError(
+                StatusCode::CONFLICT,
+                json!({"error": msg, "conflict": true, "text": current, "hash": hash}),
+            ),
+            VaultError::Io(_) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": msg})),
+        }
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+/// Light entry for the finder and the record browser.
+#[derive(Serialize)]
+struct Summary<'a> {
+    id: &'a str,
+    kind: &'a str,
+    title: &'a str,
+    aliases: &'a [String],
+    tags: &'a [String],
+    parent: Option<&'a str>,
+    path: &'a str,
+    hash: &'a str,
+}
+
+fn summary(r: &Record) -> Summary<'_> {
+    Summary {
+        id: &r.id,
+        kind: &r.kind,
+        title: &r.title,
+        aliases: &r.aliases,
+        tags: &r.tags,
+        parent: r.parent.as_deref(),
+        path: &r.path,
+        hash: &r.hash,
+    }
+}
+
+#[derive(Deserialize)]
+struct IdQuery {
+    id: String,
+}
+
+async fn list_records(State(s): State<AppState>) -> Json<Value> {
+    let v = s.vault.read().await;
+    Json(json!(v.records.values().map(summary).collect::<Vec<_>>()))
+}
+
+async fn get_config(State(s): State<AppState>) -> Json<Value> {
+    let v = s.vault.read().await;
+    Json(json!(v.config))
+}
+
+async fn get_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
+    let v = s.vault.read().await;
+    let r = v.get(&q.id)?;
+    let text = v.read(&q.id)?;
+    Ok(Json(json!({ "record": r, "text": text })))
+}
+
+#[derive(Deserialize)]
+struct PutBody {
+    text: String,
+    base_hash: Option<String>,
+}
+
+async fn put_record(
+    State(s): State<AppState>,
+    Query(q): Query<IdQuery>,
+    Json(b): Json<PutBody>,
+) -> ApiResult<Value> {
+    let mut v = s.vault.write().await;
+    let hash = v.write(&q.id, &b.text, b.base_hash.as_deref())?;
+    Ok(Json(json!({ "hash": hash, "record": v.get(&q.id)? })))
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    kind: Option<String>,
+    parent: Option<String>,
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+async fn create_record(State(s): State<AppState>, Json(b): Json<CreateBody>) -> ApiResult<Value> {
+    let mut v = s.vault.write().await;
+    let id = match (&b.parent, &b.kind) {
+        (Some(p), _) => v.create_child(p, &b.title, &b.body)?,
+        (None, Some(k)) => v.create(k, &b.title, &b.body)?,
+        (None, None) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "kind or parent required"}),
+            ));
+        }
+    };
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn delete_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
+    s.vault.write().await.delete(&q.id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    id: String,
+    new_id: String,
+}
+
+async fn rename_record(State(s): State<AppState>, Json(b): Json<RenameBody>) -> ApiResult<Value> {
+    let mut v = s.vault.write().await;
+    let (new_id, n) = v.rename(&b.id, &b.new_id)?;
+    Ok(Json(json!({ "rewrites": n, "id": new_id })))
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    id: String,
+    kind: String,
+}
+
+async fn move_record(State(s): State<AppState>, Json(b): Json<MoveBody>) -> ApiResult<Value> {
+    s.vault.write().await.move_kind(&b.id, &b.kind)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct FieldBody {
+    id: String,
+    key: String,
+    value: Option<Value>,
+}
+
+async fn set_field(State(s): State<AppState>, Json(b): Json<FieldBody>) -> ApiResult<Value> {
+    let mut v = s.vault.write().await;
+    let value = b.value.filter(|x| !x.is_null());
+    let hash = v.set_field(&b.id, &b.key, value.as_ref())?;
+    Ok(Json(json!({ "hash": hash })))
+}
+
+#[derive(Deserialize)]
+struct AttachQuery {
+    id: String,
+    name: String,
+}
+
+async fn attach(
+    State(s): State<AppState>,
+    Query(q): Query<AttachQuery>,
+    body: Bytes,
+) -> ApiResult<Value> {
+    let path = s.vault.write().await.attach(&q.id, &q.name, &body)?;
+    Ok(Json(json!({ "path": path })))
+}
+
+async fn backlinks(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
+    let v = s.vault.read().await;
+    v.get(&q.id)?;
+    Ok(Json(json!(
+        v.backlinks(&q.id)
+            .into_iter()
+            .map(summary)
+            .collect::<Vec<_>>()
+    )))
+}
+
+async fn scene_graph(State(s): State<AppState>) -> Json<Value> {
+    Json(json!(s.vault.read().await.scene_graph()))
+}
+
+async fn issues(State(s): State<AppState>) -> Json<Value> {
+    Json(json!(s.vault.read().await.issues))
+}
+
+/// Places with `geo: [lat, lon]` as GeoJSON, with the records referring to them.
+async fn places(State(s): State<AppState>) -> Json<Value> {
+    let v = s.vault.read().await;
+    let features: Vec<Value> = v
+        .records
+        .values()
+        .filter(|r| r.kind == "place")
+        .filter_map(|r| {
+            let geo = r.fields.get("geo")?.as_array()?;
+            let lat = geo.first()?.as_f64()?;
+            let lon = geo.get(1)?.as_f64()?;
+            let related: Vec<Value> = v
+                .backlinks(&r.id)
+                .into_iter()
+                .map(|b| json!({"id": b.id, "title": b.title, "kind": b.kind}))
+                .collect();
+            Some(json!({
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                "properties": {
+                    "id": r.id, "title": r.title,
+                    "address": r.fields.get("address"),
+                    "related": related,
+                }
+            }))
+        })
+        .collect();
+    Json(json!({ "type": "FeatureCollection", "features": features }))
+}
+
+async fn ws(State(s): State<AppState>, up: WebSocketUpgrade) -> Response {
+    up.on_upgrade(move |socket| async move {
+        let (mut tx, mut rx) = socket.split();
+        let mut events = s.events.subscribe();
+        let send = tokio::spawn(async move {
+            while let Ok(msg) = events.recv().await {
+                if tx.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        while let Some(Ok(msg)) = rx.next().await {
+            if let Message::Text(t) = msg
+                && let Ok(v) = serde_json::from_str::<Value>(&t)
+                && v.get("type").and_then(|x| x.as_str()) == Some("focus")
+            {
+                let _ = s.events.send(t.to_string());
+            }
+        }
+        send.abort();
+    })
+}
+
+pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
+    let root = {
+        // root never changes after startup
+        let v = state.vault.try_read().expect("vault lock free at startup");
+        v.root.clone()
+    };
+    let api = Router::new()
+        .route("/config", get(get_config))
+        .route("/records", get(list_records))
+        .route(
+            "/record",
+            get(get_record)
+                .put(put_record)
+                .post(create_record)
+                .delete(delete_record),
+        )
+        .route("/record/rename", post(rename_record))
+        .route("/record/move", post(move_record))
+        .route("/record/field", post(set_field))
+        .route("/record/attach", post(attach))
+        .route("/backlinks", get(backlinks))
+        .route("/graph/scenes", get(scene_graph))
+        .route("/places", get(places))
+        .route("/issues", get(issues));
+    let mut app = Router::new()
+        .nest("/api", api)
+        .route("/ws", get(ws))
+        .nest_service("/files", ServeDir::new(root))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
+    if let Some(dir) = web_dir.filter(|d| d.join("index.html").exists()) {
+        let index = dir.join("index.html");
+        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+    }
+    app.with_state(state)
+}
+
+/// Snapshot of `id -> hash`, to diff the vault after a reload.
+fn hashes(v: &Vault) -> HashMap<String, String> {
+    v.records
+        .iter()
+        .map(|(k, r)| (k.clone(), r.hash.clone()))
+        .collect()
+}
+
+/// Watch the vault folder; on change, reload and broadcast what changed.
+fn spawn_watcher(state: AppState) -> anyhow::Result<impl Drop> {
+    use notify_debouncer_full::{new_debouncer, notify::RecursiveMode};
+    let root = state.vault.try_read()?.root.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut debouncer = new_debouncer(std::time::Duration::from_millis(150), None, move |res| {
+        if let Ok(events) = res {
+            let _ = tx.send(events);
+        }
+    })?;
+    debouncer.watch(&root, RecursiveMode::Recursive)?;
+    let trash = root.join(".tametable/trash");
+    tokio::spawn(async move {
+        while let Some(events) = rx.recv().await {
+            let events: Vec<notify_debouncer_full::DebouncedEvent> = events;
+            let relevant = events.iter().any(|e| {
+                e.paths.iter().any(|p| {
+                    !p.starts_with(&trash)
+                        && !p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().ends_with(".tametable-tmp"))
+                })
+            });
+            if !relevant {
+                continue;
+            }
+            let mut v = state.vault.write().await;
+            let before = hashes(&v);
+            if v.reload().is_err() {
+                continue;
+            }
+            let after = hashes(&v);
+            drop(v);
+            let changed: Vec<&String> = after
+                .iter()
+                .filter(|(k, h)| before.get(*k) != Some(*h))
+                .map(|(k, _)| k)
+                .collect();
+            let deleted: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+            let _ = state.events.send(
+                json!({"type": "changed", "changed": changed, "deleted": deleted}).to_string(),
+            );
+        }
+    });
+    Ok(debouncer)
+}
+
+pub async fn serve(vault: Vault, opts: ServeOptions) -> anyhow::Result<()> {
+    let (events, _) = broadcast::channel(256);
+    let state = AppState {
+        vault: Arc::new(RwLock::new(vault)),
+        events,
+    };
+    let _watcher = spawn_watcher(state.clone())?;
+    let app = router(state, opts.web_dir);
+    let listener = tokio::net::TcpListener::bind(opts.addr).await?;
+    println!("Tametable on http://{}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
+    Ok(())
+}

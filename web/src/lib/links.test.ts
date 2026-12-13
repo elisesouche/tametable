@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest';
+import { joinPath, linkLabel, parseLinks, relpath, resolve } from './links';
+import type { Summary } from './types';
+
+const rec = (id: string, title: string, aliases: string[] = []): Summary => ({
+  id, title, aliases, kind: 'character', tags: [], parent: null, path: `characters/${id}.md`, hash: '',
+});
+const records = new Map([
+  ['theano', rec('theano', 'Théano Papadopoulou', ['Théano'])],
+  ['police', rec('police', 'Police')],
+]);
+
+describe('parseLinks', () => {
+  it('finds links with alias, heading and embed', () => {
+    const t = 'a [[theano|T]] b ![[police#Rez]] [[ x ]]';
+    const ls = parseLinks(t, 10);
+    expect(ls.map((l) => l.target)).toEqual(['theano', 'police', 'x']);
+    expect(ls[0]).toMatchObject({ alias: 'T', from: 12, to: 24, targetFrom: 14 });
+    expect(ls[1]).toMatchObject({ embed: true, heading: 'Rez' });
+    expect(t.slice(ls[2].targetFrom - 10, ls[2].targetFrom - 10 + 1)).toBe('x');
+  });
+});
+
+describe('resolve and label', () => {
+  it('resolves ids, case, titles and aliases', () => {
+    expect(resolve('theano', records)?.id).toBe('theano');
+    expect(resolve('POLICE', records)?.id).toBe('police');
+    expect(resolve('théano', records)?.id).toBe('theano');
+    expect(resolve('nobody', records)).toBeUndefined();
+  });
+  it('labels links', () => {
+    expect(linkLabel({ target: 'theano', alias: null, heading: null }, records)).toBe('Théano Papadopoulou');
+    expect(linkLabel({ target: 'theano', alias: 'elle', heading: null }, records)).toBe('elle');
+    expect(linkLabel({ target: 'police', alias: null, heading: 'PV' }, records)).toBe('Police › PV');
+    expect(linkLabel({ target: 'zzz', alias: null, heading: null }, records)).toBe('zzz');
+  });
+});
+
+describe('paths', () => {
+  it('relpath / joinPath round trip', () => {
+    expect(relpath('scenes', 'scenes/police/plan.png')).toBe('police/plan.png');
+    expect(relpath('scenes/police', 'handouts/x/a b.png')).toBe('../../handouts/x/a b.png');
+    expect(joinPath('scenes/police', '../../handouts/x/a b.png')).toBe('handouts/x/a b.png');
+    expect(joinPath('scenes', './police/plan.png')).toBe('scenes/police/plan.png');
+  });
+});

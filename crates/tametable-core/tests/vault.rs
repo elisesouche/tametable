@@ -1,0 +1,183 @@
+use std::path::Path;
+use tametable_core::{Issue, Vault, VaultError};
+
+fn copy_dir(src: &Path, dst: &Path) {
+    for e in walkdir::WalkDir::new(src) {
+        let e = e.unwrap();
+        let to = dst.join(e.path().strip_prefix(src).unwrap());
+        if e.file_type().is_dir() {
+            std::fs::create_dir_all(&to).unwrap();
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+}
+
+fn fixture() -> (tempfile::TempDir, Vault) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault");
+    copy_dir(&src, dir.path());
+    let v = Vault::open(dir.path()).unwrap();
+    (dir, v)
+}
+
+#[test]
+fn scans_layout() {
+    let (_d, v) = fixture();
+    assert_eq!(v.get("campaign").unwrap().kind, "campaign");
+    assert_eq!(v.get("theano").unwrap().kind, "character");
+    let police = v.get("police").unwrap();
+    assert_eq!(police.children, ["police/audition"]);
+    assert_eq!(police.attachments, ["scenes/police/plan.png"]);
+    let sub = v.get("police/audition").unwrap();
+    assert_eq!(sub.parent.as_deref(), Some("police"));
+    assert_eq!(sub.title, "Audition d'Helder");
+}
+
+#[test]
+fn resolves_titles_and_aliases() {
+    let (_d, v) = fixture();
+    assert_eq!(v.resolve("Théano Papadopoulou").unwrap().id, "theano");
+    assert_eq!(v.resolve("théano").unwrap().id, "theano");
+    assert_eq!(v.resolve("commissariat").unwrap().id, "commissariat-meudon");
+    let back: Vec<_> = v.backlinks("theano").iter().map(|r| r.id.clone()).collect();
+    assert_eq!(back, ["encheres"]);
+}
+
+#[test]
+fn scene_graph_and_issues() {
+    let (_d, v) = fixture();
+    let g = v.scene_graph();
+    assert_eq!(g.nodes.len(), 4);
+    let mut edges: Vec<_> = g
+        .edges
+        .iter()
+        .map(|e| format!("{}>{}", e.from, e.to))
+        .collect();
+    edges.sort();
+    assert_eq!(
+        edges,
+        ["encheres>club", "encheres>police", "intro>encheres"]
+    );
+    assert_eq!(
+        g.edges
+            .iter()
+            .find(|e| e.to == "club")
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("si les PJ suivent les néonazis")
+    );
+    assert!(v.issues.contains(&Issue::BrokenLink {
+        from: "police".into(),
+        target: "missing-one".into()
+    }));
+    assert!(v.issues.contains(&Issue::OutsideLayout {
+        path: "stray.txt".into()
+    }));
+    assert!(
+        v.issues
+            .iter()
+            .any(|i| matches!(i, Issue::FrontmatterError { id, .. } if id == "broken-fm"))
+    );
+    assert!(
+        !v.issues
+            .iter()
+            .any(|i| matches!(i, Issue::Cycle { .. } | Issue::IsolatedScene { .. }))
+    );
+}
+
+#[test]
+fn create_write_conflict() {
+    let (_d, mut v) = fixture();
+    let id = v
+        .create("character", "Delphine Aubry", "Lieutenante.\n")
+        .unwrap();
+    assert_eq!(id, "delphine-aubry");
+    assert!(v.root.join("characters/delphine-aubry.md").exists());
+    assert_eq!(v.get(&id).unwrap().title, "Delphine Aubry");
+    assert_eq!(
+        v.create("character", "Delphine Aubry", "").unwrap(),
+        "delphine-aubry-2"
+    );
+
+    let h = v.get(&id).unwrap().hash.clone();
+    v.write(&id, "---\ntitle: Delphine\n---\n", Some(&h))
+        .unwrap();
+    match v.write(&id, "x", Some(&h)) {
+        Err(VaultError::Conflict { current, .. }) => assert!(current.contains("Delphine")),
+        other => panic!("expected conflict, got {other:?}"),
+    }
+    let child = v.create_child("police", "PV d'audition", "").unwrap();
+    assert_eq!(child, "police/pv-d-audition");
+}
+
+#[test]
+fn set_field_keeps_rest() {
+    let (_d, mut v) = fixture();
+    v.set_field("demeure", "geo", Some(&serde_json::json!([1.5, 2.5])))
+        .unwrap();
+    let t = v.read("demeure").unwrap();
+    assert_eq!(
+        t,
+        "---\ntitle: La demeure De La Peyre\ngeo: [1.5,2.5]\n---\n"
+    );
+}
+
+#[test]
+fn rename_rewrites_everything() {
+    let (_d, mut v) = fixture();
+    let (new_id, n) = v.rename("police", "Commissariat scène").unwrap();
+    assert_eq!(new_id, "commissariat-scene");
+    // encheres next, audition body, helder body, police self-link to sub
+    assert!(n >= 4, "{n}");
+    assert!(v.root.join("scenes/commissariat-scene.md").exists());
+    assert!(
+        v.root
+            .join("scenes/commissariat-scene/audition.md")
+            .exists()
+    );
+    assert!(v.root.join("scenes/commissariat-scene/plan.png").exists());
+    assert!(
+        v.read("encheres")
+            .unwrap()
+            .contains("- commissariat-scene\n")
+    );
+    assert!(
+        v.read("helder")
+            .unwrap()
+            .contains("[[commissariat-scene/audition]]")
+    );
+    assert!(
+        v.read("commissariat-scene/audition")
+            .unwrap()
+            .contains("[[commissariat-scene]]")
+    );
+    assert!(
+        !v.issues
+            .iter()
+            .any(|i| matches!(i, Issue::BrokenLink { target, .. } if target.contains("police")))
+    );
+}
+
+#[test]
+fn move_and_delete() {
+    let (_d, mut v) = fixture();
+    v.move_kind("police", "note").unwrap();
+    assert_eq!(v.get("police").unwrap().kind, "note");
+    assert!(v.root.join("notes/police/plan.png").exists());
+    v.delete("police").unwrap();
+    assert!(v.get("police").is_err());
+    assert!(v.get("police/audition").is_err());
+    assert!(v.root.join(".tametable/trash").is_dir());
+}
+
+#[test]
+fn attach_files() {
+    let (_d, mut v) = fixture();
+    let p = v
+        .attach("police/audition", "../evil/plan.png", b"x")
+        .unwrap();
+    assert_eq!(p, "scenes/police/plan-2.png");
+    assert!(v.get("police").unwrap().attachments.contains(&p));
+}

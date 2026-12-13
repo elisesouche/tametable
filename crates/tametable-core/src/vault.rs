@@ -1,0 +1,741 @@
+//! The vault: scanning the imposed layout, the in-memory index, checks, and
+//! file operations (create / write / rename / move / delete / attach).
+
+use crate::config::{CAMPAIGN_ID, CONFIG_DIR, Config};
+use crate::markdown::{self, Heading, Link};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+pub const CAMPAIGN_KIND: &str = "campaign";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Ref {
+    pub key: String,
+    pub target: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Record {
+    pub id: String,
+    pub kind: String,
+    /// Path relative to the vault root, `/`-separated.
+    pub path: String,
+    /// For sub-notes living in a companion folder.
+    pub parent: Option<String>,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    pub frontmatter_error: Option<String>,
+    pub links: Vec<Link>,
+    pub refs: Vec<Ref>,
+    pub headings: Vec<Heading>,
+    pub children: Vec<String>,
+    /// Attachment paths relative to the vault root.
+    pub attachments: Vec<String>,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Issue {
+    BrokenLink { from: String, target: String },
+    DuplicateId { id: String, paths: Vec<String> },
+    OutsideLayout { path: String },
+    OrphanFolder { path: String },
+    FrontmatterError { id: String, error: String },
+    Cycle { ids: Vec<String> },
+    IsolatedScene { id: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SceneNode {
+    pub id: String,
+    pub title: String,
+    pub act: Option<serde_json::Value>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SceneEdge {
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SceneGraph {
+    pub nodes: Vec<SceneNode>,
+    pub edges: Vec<SceneEdge>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error("no record with id `{0}`")]
+    NotFound(String),
+    #[error("a record with id `{0}` already exists")]
+    Exists(String),
+    #[error("unknown kind `{0}`")]
+    UnknownKind(String),
+    #[error("invalid id `{0}`")]
+    InvalidId(String),
+    #[error("the file changed on disk")]
+    Conflict { current: String, hash: String },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, VaultError>;
+
+#[derive(Debug, Clone)]
+pub struct Vault {
+    pub root: PathBuf,
+    pub config: Config,
+    pub records: BTreeMap<String, Record>,
+    pub issues: Vec<Issue>,
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+impl Vault {
+    pub fn open(root: impl Into<PathBuf>) -> anyhow::Result<Self> {
+        let root: PathBuf = root.into();
+        let root = root.canonicalize()?;
+        let config = Config::load(&root)?;
+        let mut v = Vault {
+            root,
+            config,
+            records: BTreeMap::new(),
+            issues: vec![],
+        };
+        v.reload()?;
+        Ok(v)
+    }
+
+    /// Initialize an empty vault: config file and kind folders.
+    pub fn init(root: &Path, config: &Config) -> anyhow::Result<()> {
+        std::fs::create_dir_all(root.join(CONFIG_DIR))?;
+        std::fs::write(
+            root.join(CONFIG_DIR).join(crate::config::CONFIG_FILE),
+            config.to_toml(),
+        )?;
+        for k in &config.kinds {
+            std::fs::create_dir_all(root.join(&k.dir))?;
+        }
+        Ok(())
+    }
+
+    /// Rescan the whole vault from disk.
+    pub fn reload(&mut self) -> std::io::Result<()> {
+        self.config = Config::load(&self.root).unwrap_or_default();
+        let mut records: BTreeMap<String, Record> = BTreeMap::new();
+        let mut issues = vec![];
+        let mut seen: HashMap<String, Vec<String>> = HashMap::new();
+
+        let mut add = |rec: Record, records: &mut BTreeMap<String, Record>| {
+            seen.entry(rec.id.clone())
+                .or_default()
+                .push(rec.path.clone());
+            records.entry(rec.id.clone()).or_insert(rec);
+        };
+
+        let campaign = self.root.join(format!("{CAMPAIGN_ID}.md"));
+        if campaign.is_file() {
+            add(
+                self.parse_file(&campaign, CAMPAIGN_ID, CAMPAIGN_KIND, None)?,
+                &mut records,
+            );
+        }
+
+        let kind_dirs: HashSet<&str> = self.config.kinds.iter().map(|k| k.dir.as_str()).collect();
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_hidden(&name)
+                || name == format!("{CAMPAIGN_ID}.md")
+                || kind_dirs.contains(name.as_str())
+            {
+                continue;
+            }
+            issues.push(Issue::OutsideLayout { path: name });
+        }
+
+        for kind in self.config.kinds.clone() {
+            let dir = self.root.join(&kind.dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut entries: Vec<_> = std::fs::read_dir(&dir)?.collect::<std::io::Result<_>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            let mut top_ids = HashSet::new();
+            for e in &entries {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if is_hidden(&name) {
+                    continue;
+                }
+                if p.is_file() {
+                    if let Some(id) = name.strip_suffix(".md") {
+                        top_ids.insert(id.to_string());
+                        add(self.parse_file(&p, id, &kind.name, None)?, &mut records);
+                    } else {
+                        issues.push(Issue::OutsideLayout {
+                            path: rel(&self.root, &p),
+                        });
+                    }
+                }
+            }
+            for e in &entries {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if !p.is_dir() || is_hidden(&name) {
+                    continue;
+                }
+                if !top_ids.contains(&name) {
+                    issues.push(Issue::OrphanFolder {
+                        path: rel(&self.root, &p),
+                    });
+                    continue;
+                }
+                let mut children = vec![];
+                let mut attachments = vec![];
+                for f in walkdir::WalkDir::new(&p)
+                    .sort_by_file_name()
+                    .into_iter()
+                    .filter_map(|x| x.ok())
+                {
+                    let fp = f.path();
+                    let fname = f.file_name().to_string_lossy();
+                    if !f.file_type().is_file() || is_hidden(&fname) {
+                        continue;
+                    }
+                    let sub = rel(&p, fp);
+                    match sub.strip_suffix(".md") {
+                        Some(stem) => {
+                            let id = format!("{name}/{stem}");
+                            children.push(id.clone());
+                            add(
+                                self.parse_file(fp, &id, &kind.name, Some(&name))?,
+                                &mut records,
+                            );
+                        }
+                        None => attachments.push(rel(&self.root, fp)),
+                    }
+                }
+                if let Some(parent) = records.get_mut(&name)
+                    && parent.kind == kind.name
+                {
+                    parent.children = children;
+                    parent.attachments = attachments;
+                }
+            }
+        }
+
+        for (id, paths) in seen {
+            if paths.len() > 1 {
+                issues.push(Issue::DuplicateId { id, paths });
+            }
+        }
+        self.records = records;
+        self.issues = issues;
+        self.check_links_and_graph();
+        Ok(())
+    }
+
+    fn parse_file(
+        &self,
+        path: &Path,
+        id: &str,
+        kind: &str,
+        parent: Option<&str>,
+    ) -> std::io::Result<Record> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(self.parse_text(&text, rel(&self.root, path), id, kind, parent))
+    }
+
+    pub fn parse_text(
+        &self,
+        text: &str,
+        path: String,
+        id: &str,
+        kind: &str,
+        parent: Option<&str>,
+    ) -> Record {
+        let mut fields = serde_json::Map::new();
+        let mut frontmatter_error = None;
+        if let Some((yaml, _, _)) = markdown::split_frontmatter(text)
+            && !yaml.trim().is_empty()
+        {
+            match serde_norway::from_str::<serde_json::Value>(yaml) {
+                Ok(serde_json::Value::Object(m)) => fields = m,
+                Ok(serde_json::Value::Null) => {}
+                Ok(_) => frontmatter_error = Some("frontmatter is not a mapping".into()),
+                Err(e) => frontmatter_error = Some(e.to_string()),
+            }
+        }
+        let strs = |v: Option<&serde_json::Value>| -> Vec<String> {
+            match v {
+                Some(serde_json::Value::String(s)) => vec![s.clone()],
+                Some(serde_json::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect(),
+                _ => vec![],
+            }
+        };
+        let headings = markdown::headings(text);
+        let title = fields
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| {
+                headings
+                    .iter()
+                    .find(|h| h.level == 1)
+                    .map(|h| h.text.clone())
+            })
+            .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_string());
+
+        let mut refs = vec![];
+        if let Some(k) = self.config.kind(kind) {
+            for key in &k.refs {
+                let mut push = |v: &serde_json::Value| match v {
+                    serde_json::Value::String(s) => {
+                        if let Some(t) = markdown::ref_id(s) {
+                            refs.push(Ref {
+                                key: key.clone(),
+                                target: t,
+                                label: None,
+                            });
+                        }
+                    }
+                    serde_json::Value::Object(o) => {
+                        if let Some(t) = o
+                            .get("to")
+                            .and_then(|x| x.as_str())
+                            .and_then(markdown::ref_id)
+                        {
+                            let label = o.get("label").and_then(|x| x.as_str()).map(String::from);
+                            refs.push(Ref {
+                                key: key.clone(),
+                                target: t,
+                                label,
+                            });
+                        }
+                    }
+                    _ => {}
+                };
+                match fields.get(key) {
+                    Some(serde_json::Value::Array(a)) => a.iter().for_each(&mut push),
+                    Some(v) => push(v),
+                    None => {}
+                }
+            }
+        }
+
+        Record {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            path,
+            parent: parent.map(String::from),
+            title,
+            aliases: strs(fields.get("aliases")),
+            tags: strs(fields.get("tags")),
+            frontmatter_error,
+            links: markdown::links(text),
+            refs,
+            headings,
+            children: vec![],
+            attachments: vec![],
+            hash: markdown::content_hash(text),
+            fields,
+        }
+    }
+
+    /// Resolve a link target: exact id, then case-insensitive id, then
+    /// title or alias (case-insensitive). Sub-note targets `p/x` resolve too.
+    pub fn resolve(&self, target: &str) -> Option<&Record> {
+        if let Some(r) = self.records.get(target) {
+            return Some(r);
+        }
+        let lower = target.to_lowercase();
+        self.records
+            .values()
+            .find(|r| r.id.to_lowercase() == lower)
+            .or_else(|| {
+                self.records.values().find(|r| {
+                    r.title.to_lowercase() == lower
+                        || r.aliases.iter().any(|a| a.to_lowercase() == lower)
+                })
+            })
+    }
+
+    /// Ids of records linking to `id` (through the body or frontmatter refs).
+    pub fn backlinks(&self, id: &str) -> Vec<&Record> {
+        self.records
+            .values()
+            .filter(|r| r.id != id)
+            .filter(|r| {
+                r.links
+                    .iter()
+                    .map(|l| &l.target)
+                    .chain(r.refs.iter().map(|x| &x.target))
+                    .any(|t| self.resolve(t).is_some_and(|x| x.id == id))
+            })
+            .collect()
+    }
+
+    pub fn scene_graph(&self) -> SceneGraph {
+        let scenes: Vec<&Record> = self
+            .records
+            .values()
+            .filter(|r| r.kind == "scene" && r.parent.is_none())
+            .collect();
+        let ids: HashSet<&str> = scenes.iter().map(|r| r.id.as_str()).collect();
+        let mut g = SceneGraph::default();
+        for r in &scenes {
+            g.nodes.push(SceneNode {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                act: r.fields.get("act").cloned(),
+                status: r
+                    .fields
+                    .get("status")
+                    .and_then(|s| s.as_str())
+                    .map(String::from),
+            });
+            for x in r.refs.iter().filter(|x| x.key == "next") {
+                if let Some(t) = self
+                    .resolve(&x.target)
+                    .filter(|t| ids.contains(t.id.as_str()))
+                {
+                    g.edges.push(SceneEdge {
+                        from: r.id.clone(),
+                        to: t.id.clone(),
+                        label: x.label.clone(),
+                    });
+                }
+            }
+        }
+        g
+    }
+
+    fn check_links_and_graph(&mut self) {
+        let mut issues = vec![];
+        for r in self.records.values() {
+            if let Some(e) = &r.frontmatter_error {
+                issues.push(Issue::FrontmatterError {
+                    id: r.id.clone(),
+                    error: e.clone(),
+                });
+            }
+            let targets: Vec<&String> = r
+                .links
+                .iter()
+                .map(|l| &l.target)
+                .chain(r.refs.iter().map(|x| &x.target))
+                .collect();
+            let mut reported = HashSet::new();
+            for t in targets {
+                if self.resolve(t).is_none() && reported.insert(t.clone()) {
+                    issues.push(Issue::BrokenLink {
+                        from: r.id.clone(),
+                        target: t.clone(),
+                    });
+                }
+            }
+        }
+        let g = self.scene_graph();
+        let mut pg = petgraph::graph::DiGraph::<&str, ()>::new();
+        let idx: HashMap<&str, _> = g
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), pg.add_node(n.id.as_str())))
+            .collect();
+        for e in &g.edges {
+            pg.add_edge(idx[e.from.as_str()], idx[e.to.as_str()], ());
+        }
+        for scc in petgraph::algo::tarjan_scc(&pg) {
+            let self_loop = scc.len() == 1 && pg.contains_edge(scc[0], scc[0]);
+            if scc.len() > 1 || self_loop {
+                let mut ids: Vec<String> = scc.iter().map(|i| pg[*i].to_string()).collect();
+                ids.sort();
+                issues.push(Issue::Cycle { ids });
+            }
+        }
+        if g.nodes.len() > 1 {
+            for n in &g.nodes {
+                if !g.edges.iter().any(|e| e.from == n.id || e.to == n.id) {
+                    issues.push(Issue::IsolatedScene { id: n.id.clone() });
+                }
+            }
+        }
+        self.issues.extend(issues);
+    }
+
+    // ---------------------------------------------------------------- paths
+
+    fn kind_dir(&self, kind: &str) -> Result<PathBuf> {
+        self.config
+            .kind(kind)
+            .map(|k| self.root.join(&k.dir))
+            .ok_or_else(|| VaultError::UnknownKind(kind.into()))
+    }
+
+    pub fn get(&self, id: &str) -> Result<&Record> {
+        self.records
+            .get(id)
+            .ok_or_else(|| VaultError::NotFound(id.into()))
+    }
+
+    pub fn abs_path(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.root.join(&self.get(id)?.path))
+    }
+
+    /// Companion folder of a record (the parent's, for sub-notes).
+    pub fn companion_dir(&self, id: &str) -> Result<PathBuf> {
+        let r = self.get(id)?;
+        let top = r.parent.as_deref().unwrap_or(&r.id);
+        if r.kind == CAMPAIGN_KIND {
+            return Ok(self.root.join(CAMPAIGN_ID));
+        }
+        Ok(self.kind_dir(&r.kind)?.join(top))
+    }
+
+    pub fn read(&self, id: &str) -> Result<String> {
+        Ok(std::fs::read_to_string(self.abs_path(id)?)?)
+    }
+
+    fn unique_id(&self, base: &str) -> String {
+        let taken = |s: &str| self.records.contains_key(s);
+        if !taken(base) {
+            return base.to_string();
+        }
+        (2..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|c| !taken(c))
+            .unwrap()
+    }
+
+    // ----------------------------------------------------------- operations
+
+    /// Create a record of `kind` titled `title`; returns its id.
+    pub fn create(&mut self, kind: &str, title: &str, body: &str) -> Result<String> {
+        let dir = self.kind_dir(kind)?;
+        let id = self.unique_id(&markdown::slugify(title));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{id}.md"));
+        if path.exists() {
+            return Err(VaultError::Exists(id));
+        }
+        let title_json = serde_json::to_string(title).unwrap();
+        atomic_write(&path, &format!("---\ntitle: {title_json}\n---\n\n{body}"))?;
+        self.reload()?;
+        Ok(id)
+    }
+
+    /// Create a sub-note in `parent`'s companion folder; returns its id.
+    pub fn create_child(&mut self, parent: &str, title: &str, body: &str) -> Result<String> {
+        let p = self.get(parent)?;
+        let top = p.parent.clone().unwrap_or_else(|| p.id.clone());
+        let dir = self.companion_dir(parent)?;
+        let id = self.unique_id(&format!("{top}/{}", markdown::slugify(title)));
+        std::fs::create_dir_all(&dir)?;
+        let title_json = serde_json::to_string(title).unwrap();
+        let stem = id.rsplit('/').next().unwrap();
+        atomic_write(
+            &dir.join(format!("{stem}.md")),
+            &format!("---\ntitle: {title_json}\n---\n\n{body}"),
+        )?;
+        self.reload()?;
+        Ok(id)
+    }
+
+    /// Overwrite a record's text, if it is still at `base_hash` on disk.
+    pub fn write(&mut self, id: &str, text: &str, base_hash: Option<&str>) -> Result<String> {
+        let path = self.abs_path(id)?;
+        let current = std::fs::read_to_string(&path)?;
+        let current_hash = markdown::content_hash(&current);
+        if let Some(b) = base_hash
+            && b != current_hash
+        {
+            return Err(VaultError::Conflict {
+                current,
+                hash: current_hash,
+            });
+        }
+        atomic_write(&path, text)?;
+        self.reload()?;
+        Ok(markdown::content_hash(text))
+    }
+
+    /// Set or remove one frontmatter key in place.
+    pub fn set_field(
+        &mut self,
+        id: &str,
+        key: &str,
+        value: Option<&serde_json::Value>,
+    ) -> Result<String> {
+        let text = self.read(id)?;
+        let new = markdown::set_frontmatter_key(&text, key, value);
+        self.write(id, &new, None)
+    }
+
+    fn all_ref_keys(&self) -> HashSet<String> {
+        self.config
+            .kinds
+            .iter()
+            .flat_map(|k| k.refs.iter().cloned())
+            .collect()
+    }
+
+    /// Change a record's id, moving its file and companion folder and
+    /// rewriting every reference in the vault. Returns the new id (slugified)
+    /// and the number of rewrites.
+    pub fn rename(&mut self, id: &str, new_id: &str) -> Result<(String, usize)> {
+        let r = self.get(id)?.clone();
+        if r.kind == CAMPAIGN_KIND {
+            return Err(VaultError::InvalidId(id.into()));
+        }
+        let new_id = match &r.parent {
+            Some(p) => format!(
+                "{p}/{}",
+                markdown::slugify(new_id.rsplit('/').next().unwrap_or(new_id))
+            ),
+            None => markdown::slugify(new_id),
+        };
+        if new_id == id {
+            return Ok((new_id, 0));
+        }
+        if self.records.contains_key(&new_id) {
+            return Err(VaultError::Exists(new_id));
+        }
+        let old_path = self.root.join(&r.path);
+        let new_name = format!("{}.md", new_id.rsplit('/').next().unwrap());
+        std::fs::rename(&old_path, old_path.with_file_name(new_name))?;
+        if r.parent.is_none() {
+            let dir = self.kind_dir(&r.kind)?;
+            if dir.join(id).is_dir() {
+                std::fs::rename(dir.join(id), dir.join(&new_id))?;
+            }
+        }
+        let keys = self.all_ref_keys();
+        let mut count = 0;
+        self.reload()?;
+        for rec in self.records.values() {
+            let p = self.root.join(&rec.path);
+            let text = std::fs::read_to_string(&p)?;
+            let (new, n) = markdown::rewrite_refs(&text, id, &new_id, &keys);
+            if n > 0 {
+                atomic_write(&p, &new)?;
+                count += n;
+            }
+        }
+        self.reload()?;
+        Ok((new_id, count))
+    }
+
+    /// Move a top-level record (and its companion folder) to another kind.
+    pub fn move_kind(&mut self, id: &str, kind: &str) -> Result<()> {
+        let r = self.get(id)?.clone();
+        if r.parent.is_some() || r.kind == CAMPAIGN_KIND {
+            return Err(VaultError::InvalidId(id.into()));
+        }
+        let from = self.kind_dir(&r.kind)?;
+        let to = self.kind_dir(kind)?;
+        std::fs::create_dir_all(&to)?;
+        std::fs::rename(from.join(format!("{id}.md")), to.join(format!("{id}.md")))?;
+        if from.join(id).is_dir() {
+            std::fs::rename(from.join(id), to.join(id))?;
+        }
+        self.reload()?;
+        Ok(())
+    }
+
+    /// Move a record (and its companion folder) into `.tametable/trash/`.
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        let r = self.get(id)?.clone();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let trash = self
+            .root
+            .join(CONFIG_DIR)
+            .join("trash")
+            .join(stamp.to_string());
+        let src = self.root.join(&r.path);
+        let dst = trash.join(&r.path);
+        std::fs::create_dir_all(dst.parent().unwrap())?;
+        std::fs::rename(&src, &dst)?;
+        if r.parent.is_none() && r.kind != CAMPAIGN_KIND {
+            let comp = self.kind_dir(&r.kind)?.join(id);
+            if comp.is_dir() {
+                std::fs::rename(&comp, trash.join(rel(&self.root, &comp)))?;
+            }
+        }
+        self.reload()?;
+        Ok(())
+    }
+
+    /// Store a file in the record's companion folder; returns its vault path.
+    pub fn attach(&mut self, id: &str, filename: &str, bytes: &[u8]) -> Result<String> {
+        let dir = self.companion_dir(id)?;
+        std::fs::create_dir_all(&dir)?;
+        let name = sanitize_filename(filename);
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+            _ => (name.clone(), String::new()),
+        };
+        let mut path = dir.join(&name);
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem}-{n}{ext}"));
+            n += 1;
+        }
+        atomic_write_bytes(&path, bytes)?;
+        self.reload()?;
+        Ok(rel(&self.root, &path))
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let s: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let s = s.trim().trim_start_matches('.').to_string();
+    if s.is_empty() { "file".into() } else { s }
+}
+
+pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    atomic_write_bytes(path, text.as_bytes())
+}
+
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.tametable-tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
