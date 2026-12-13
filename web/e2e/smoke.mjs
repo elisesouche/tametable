@@ -1,14 +1,14 @@
 // End-to-end smoke test of the real UI against a running `tametable serve`.
 //
 // It MUTATES the vault (edits theano, creates a place, renames police), so
-// always run it on a throwaway copy of an imported Plérôme vault:
+// always run it on a throwaway copy of the Plérôme vault:
 //
-//   tametable import-org ~/documents/ttrpg/Nephilim/plerome --out /tmp/tt-e2e-N
+//   cp -r ~/documents/ttrpg/Nephilim/plerome-vault /tmp/tt-e2e-N
 //   tametable serve /tmp/tt-e2e-N --port 7712 &
 //   CHROMIUM=$(nix build nixpkgs#chromium --no-link --print-out-paths)/bin/chromium
 //   node web/e2e/smoke.mjs "$CHROMIUM" /tmp/tt-e2e-N http://127.0.0.1:7712/ [screenshot-dir]
 //
-// The checks assume records from Plérôme: theano, acte2-pistes, police,
+// The checks assume records from Plérôme: theano, acte-2-pistes, police,
 // encheres, retour-a-la-demeure. Exit code 0 = all checks passed.
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
@@ -70,7 +70,7 @@ await step('finder', async () => {
 });
 
 await step('links', async () => {
-  await page.evaluate(() => (location.hash = '#acte2-pistes'));
+  await page.evaluate(() => (location.hash = '#acte-2-pistes'));
   await waitTitle(() => document.querySelector('header h1')?.textContent?.toLowerCase().includes('piste'));
   await sleep(300);
   const wl = await page.$$eval('.cm-wl', (els) => els.map((e) => e.textContent));

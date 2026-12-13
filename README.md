@@ -120,9 +120,6 @@ currently](~/documents/ttrpg/Nephilim/plerome).
 Everything runs from the Nix dev shell (`nix develop`, or `direnv allow`).
 
 ```sh
-# one-time: import the Org campaign into a new vault (the source is only read)
-cargo run -p tametable-cli -- import-org ~/documents/ttrpg/Nephilim/plerome --out ~/documents/ttrpg/Nephilim/plerome-vault
-
 # build the UI once, then serve on http://127.0.0.1:7700
 pnpm --dir web install && pnpm --dir web build
 cargo run -p tametable-cli -- serve ~/documents/ttrpg/Nephilim/plerome-vault

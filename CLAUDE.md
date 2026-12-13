@@ -6,8 +6,7 @@ scene DAG, a map and fuzzy finders. The README holds the user's original
 requirements and the usage docs. The approved plan is in
 `~/.claude/plans/plan-this-project-zesty-flask-of-c6d05869-9e5f-46f4-866f-3444f8d72224.md`.
 
-**Status (2026-12-13):** milestone 1 is done and verified (core, server, UI,
-Org importer). Nothing is committed yet: the files are staged, and the user
+**Status (2026-12-13):** milestone 1 is done and verified (core, server, UI). Nothing is committed yet: the files are staged, and the user
 commits when they want to.
 
 ## Product decisions (made with the user; don't reopen them)
@@ -58,8 +57,7 @@ crates/tametable-core     vault model; no async, no HTTP
                           scene_graph, create/write/set_field/rename/move/delete/attach
   tests/vault.rs + tests/fixtures/vault/   integration tests on a fixture vault
 crates/tametable-server   axum router, WebSocket, file watcher (lib, no main)
-crates/tametable-cli      the `tametable` binary: init | serve | check | rename | import-org
-  src/import.rs           one-shot Org → vault importer (uses pandoc)
+crates/tametable-cli      the `tametable` binary: init | serve | check | rename
 web/                      Svelte 5 + TS + Vite 8
   src/lib/store.svelte.ts global state (runes): records, graph, places,
                           current record, history, panels, palette, WebSocket
@@ -86,7 +84,6 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - It binds **127.0.0.1 only**.
   - It serves `web/dist`, located through a compile-time path to the repo.
   - For UI work, run `pnpm --dir web dev`; Vite proxies `/api`, `/files` and `/ws` to :7700.
-- **Import:** `cargo run -p tametable-cli -- import-org <src> --out <new-dir>`. It refuses a non-empty destination.
 - **Flake gotcha:** a new file in the repo is invisible to `nix develop`
   until git tracks it. Run `git add -N <file>` (this bit `flake.nix` itself).
 - **pnpm gotcha:** `web/pnpm-workspace.yaml` exists only because pnpm 12's
@@ -149,32 +146,21 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Graph:** Cytoscape + `cytoscape-elk`, a layered layout, left to right, with acts as compound nodes. Cytoscape's typings need `as cytoscape.NodeSingular` casts for `.position()`.
 - **TypeScript is pinned to ^6.** v7 is the Go port, and svelte-check doesn't support it yet.
 
-## Org importer (Plérôme)
+## The Plérôme vault
 
-- The source is `~/documents/ttrpg/Nephilim/plerome`. It is **not** a git repo and must never be written to.
-- Import into a new folder; the real vault target is `~/documents/ttrpg/Nephilim/plerome-vault`. Has the user created it yet? Ask before assuming.
-- **Path conventions** (doc comment at the top of `import.rs`):
-  - `persos/<n>/` → characters, and `pjs/<n>/` → pcs.
-  - `scenes/acteN/K. name/` → a scene with `act: N` and `order: K`. Its main file is `desc.org` or `data.org`. Other text files become sub-notes; other files, attachments.
-  - Unnumbered folders inside an act → places.
-  - Loose `.org` files in an act → notes `acteN-<stem>`.
-  - `journal.org` → its `Séance N` headings become `sessions/seance-N.md`, and the rest becomes `notes/journal.md`.
-  - `handouts/*` → a handout record per file.
-  - Hidden folders (`.agent-shell` transcripts) are skipped.
-- **Link conversion.** Org links are swapped for placeholders, the text goes through pandoc (`-f org -t gfm --wrap=preserve`), then the placeholders become `[[id]]` or relative `![](<path>)` links.
-- **Initial DAG:** every scene of order K links to every scene of the next order present in the same act. No cross-act edges.
-- **Last result:**
-  - 42 records and 48 attachments, with 0 issues and 0 unresolved links.
-  - Act 1 runs intro → encheres → retour-a-la-demeure → {cabinet-d-avocats, chez-de-castelcerf, le-club-nazi, police} → {balizy, la-commanderie} → recuperation-de-la-plume.
-  - Act 2 has no numbered scenes yet, so it is notes only. `tombeau_djeser/` (photos + a 3D HTML page) became `places/tombeau-djeser`.
-- **Places need hand work.** The importer creates no places with coordinates; the user adds `geo` in the UI (`SPC m p`). Geocoding through Nominatim was proposed as opt-in only, because it sends addresses to a third party.
+The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was written by hand (by Claude) from the Org sources in `~/documents/ttrpg/Nephilim/plerome` (not a git repo; never write to it).
+
+- Original wording kept; only Org→Markdown syntax changed. Content was split into records and linked with `[[id]]` and ref keys.
+- Act 1 and Act 2 scenes form a DAG, with labelled `next` edges.
+- Material written by Claude in the sources is tagged `status: proposition` (`dossier-de-conception`, `acte-2-plan`, `la-commanderie/proposition-clos-bataille`). The Act 2 scenes were cut from `plan_CLAUDE.org`, so they are proposals too.
+- Only `places/tombeau-djeser` has `geo`; the user adds the rest in the UI (`SPC m p`). Geocoding through Nominatim was proposed as opt-in only, because it sends addresses to a third party.
 
 ## Testing
 
-- **Rust:** unit tests in `markdown.rs`, `config.rs` and `import.rs`, plus integration tests in `crates/tametable-core/tests/vault.rs`. The fixture vault deliberately includes a broken link, a stray file and bad frontmatter, so issue detection gets exercised.
+- **Rust:** unit tests in `markdown.rs` and `config.rs`, plus integration tests in `crates/tametable-core/tests/vault.rs`. The fixture vault deliberately includes a broken link, a stray file and bad frontmatter, so issue detection gets exercised.
 - **Web unit tests:** `web/src/lib/links.test.ts` (vitest).
 - **Browser smoke test:** `web/e2e/smoke.mjs`.
-  - It **mutates the vault**, so run it on a fresh import (e.g. under the git-ignored `target/`). Usage is in its header.
+  - It **mutates the vault**, so run it on a copy of the vault (e.g. under the git-ignored `target/`). Usage is in its header.
   - It ran with 18/18 checks passing: finder, which-key, link conceal/follow/back, autosave with `[[` completion, live external reload, the conflict banner, create place + map pin, rename rewriting links, and no console errors.
 - **Shell gotchas in this environment:**
   - The tool's safety check refuses `rm -rf "$VAR/…"`. Make fresh directories (`…-2`, `…-3`) instead of deleting them.
@@ -186,7 +172,6 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Focus messages:** incoming `focus` WebSocket messages are ignored by the UI.
 - **Place mini-map:** the planned mini-map in the place header was replaced by the main map flying to the place. The pin of the current place is draggable.
 - **Move and rename limits:** moving sub-notes between parents, and renaming `campaign`, are not supported (they are rejected).
-- **Import titles:** handout titles keep the raw file stem ("la plume"), and folders without accents give titles without accents ("Encheres").
 - **Graph labels** get small on wide DAGs. `f` in the graph panel refits.
 - **Security:** no auth. The server relies on binding to localhost; keep it that way.
 
