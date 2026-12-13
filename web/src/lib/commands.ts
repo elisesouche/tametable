@@ -142,18 +142,15 @@ function currentGeo(): [number, number] | null {
   return Array.isArray(g) && g.length >= 2 ? [Number(g[0]), Number(g[1])] : null;
 }
 
-const WINDOW_MOVES: Record<Panel, Partial<Record<'h' | 'j' | 'k' | 'l', Panel>>> = {
-  tree: { l: 'editor' },
-  editor: { h: 'tree', l: 'graph', j: 'info' },
-  info: { h: 'tree', k: 'editor', l: 'map' },
-  graph: { h: 'editor', j: 'map' },
-  map: { h: 'info', k: 'graph' },
-};
+const PANEL_ORDER: Panel[] = ['tree', 'editor', 'info', 'graph', 'map'];
 
+/** h/l walk the sidebar and the tabs in order; j/k do nothing (there are no splits). */
 function windowMove(dir: 'h' | 'j' | 'k' | 'l') {
-  let p: Panel | undefined = WINDOW_MOVES[store.focused][dir];
-  // skip hidden panels
-  while (p && !store.shown[p]) p = WINDOW_MOVES[p][dir];
+  if (dir === 'j' || dir === 'k') return;
+  const step = dir === 'l' ? 1 : -1;
+  let i = PANEL_ORDER.indexOf(store.focused) + step;
+  while (PANEL_ORDER[i] === 'tree' && !store.shown.tree) i += step;
+  const p = PANEL_ORDER[i];
   if (p) store.focus(p);
 }
 
@@ -169,16 +166,13 @@ export function commands(): Command[] {
     { keys: 'r m', label: 'Move record to kind', run: () => moveRecord() },
     { keys: 'r d', label: 'Delete record', run: () => deleteRecord() },
     { keys: 'c i', label: 'Vault issues', run: showIssues },
-    { keys: 'w h', label: 'Window left', run: () => windowMove('h') },
-    { keys: 'w j', label: 'Window down', run: () => windowMove('j') },
-    { keys: 'w k', label: 'Window up', run: () => windowMove('k') },
-    { keys: 'w l', label: 'Window right', run: () => windowMove('l') },
+    { keys: 'w h', label: 'Previous tab', run: () => windowMove('h') },
+    { keys: 'w l', label: 'Next tab', run: () => windowMove('l') },
     { keys: 't t', label: 'Toggle record tree', run: () => (store.shown.tree = !store.shown.tree) },
-    { keys: 't i', label: 'Toggle info panel', run: () => (store.shown.info = !store.shown.info) },
-    { keys: 't g', label: 'Toggle scene graph', run: () => (store.shown.graph = !store.shown.graph) },
-    { keys: 't m', label: 'Toggle map', run: () => (store.shown.map = !store.shown.map) },
-    { keys: 'o g', label: 'Focus scene graph', run: () => store.focus('graph') },
-    { keys: 'o m', label: 'Focus map', run: () => store.focus('map') },
+    { keys: 'o e', label: 'Editor tab', run: () => store.focus('editor') },
+    { keys: 'o i', label: 'Info tab', run: () => store.focus('info') },
+    { keys: 'o g', label: 'Scene graph tab', run: () => store.focus('graph') },
+    { keys: 'o m', label: 'Map tab', run: () => store.focus('map') },
     { keys: 'o t', label: 'Focus record tree', run: () => store.focus('tree') },
     {
       keys: 'm p',

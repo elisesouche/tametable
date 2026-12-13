@@ -18,8 +18,13 @@
     store.init().catch((e) => (error = `Cannot reach the Tametable server: ${e.message}`));
   });
 
-  const right = $derived(store.shown.graph || store.shown.map);
-  const cols = $derived([store.shown.tree ? '15rem' : null, 'minmax(0, 1fr)', right ? 'minmax(0, 0.8fr)' : null].filter(Boolean).join(' '));
+  const cols = $derived(store.shown.tree ? '15rem minmax(0, 1fr)' : 'minmax(0, 1fr)');
+  const tabs = [
+    { id: 'editor', label: 'Editor' },
+    { id: 'info', label: 'Info' },
+    { id: 'graph', label: 'Graph' },
+    { id: 'map', label: 'Map' },
+  ] as const;
   const f = (p: Panel) => store.focused === p;
 </script>
 
@@ -31,20 +36,19 @@
       <aside class="panel" class:focused={f('tree')}><Tree /></aside>
     {/if}
     <section class="center">
-      <div class="panel editor" class:focused={f('editor')}>
+      <nav class="tabs">
+        {#each tabs as t (t.id)}
+          <button class:active={store.tab === t.id} onclick={() => store.focus(t.id)}>{t.label}</button>
+        {/each}
+      </nav>
+      <div class="panel editor" class:focused={f('editor')} class:hidden={store.tab !== 'editor'}>
         <RecordHeader />
         <Editor />
       </div>
-      {#if store.shown.info}
-        <div class="panel info" class:focused={f('info')}><Info /></div>
-      {/if}
+      <div class="panel info" class:focused={f('info')} class:hidden={store.tab !== 'info'}><Info /></div>
+      <div class="panel" class:focused={f('graph')} class:hidden={store.tab !== 'graph'}><Graph /></div>
+      <div class="panel" class:focused={f('map')} class:hidden={store.tab !== 'map'}><Map /></div>
     </section>
-    {#if right}
-      <section class="right">
-        {#if store.shown.graph}<div class="panel" class:focused={f('graph')}><Graph /></div>{/if}
-        {#if store.shown.map}<div class="panel" class:focused={f('map')}><Map /></div>{/if}
-      </section>
-    {/if}
   </main>
   <footer>
     <span class="game">{store.config?.game ?? ''}</span>
@@ -59,13 +63,15 @@
 
 <style>
   main { display: grid; height: calc(100vh - 1.6rem); }
-  .center, .right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .panel { position: relative; min-height: 0; border: 1px solid transparent; border-right-color: var(--border); }
+  .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .tabs { display: flex; background: var(--bg-alt); border-bottom: 1px solid var(--border); }
+  .tabs button { padding: .3rem .9rem; font-size: .8rem; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .panel { position: relative; min-height: 0; flex: 1; border: 1px solid transparent; border-right-color: var(--border); }
   .panel.focused { border-color: var(--accent-dim); }
-  .editor { flex: 1; display: flex; flex-direction: column; }
-  .info { height: 11rem; border-top-color: var(--border); background: var(--bg-alt); }
-  .right .panel { flex: 1; }
-  .right .panel + .panel { border-top-color: var(--border); }
+  .panel.hidden { display: none; }
+  .editor { display: flex; flex-direction: column; }
+  .info { background: var(--bg-alt); }
   aside { background: var(--bg-alt); overflow: hidden; }
   footer { height: 1.6rem; display: flex; gap: 1rem; align-items: center; padding: 0 .75rem; font-size: .75rem; background: var(--bg-alt); border-top: 1px solid var(--border); color: var(--muted); }
   .game { color: var(--accent); text-transform: capitalize; }

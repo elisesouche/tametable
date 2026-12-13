@@ -39,6 +39,8 @@ class Store {
   forward: string[] = [];
 
   focused = $state<Panel>('editor');
+  /** The visible main tab; the tree is a sidebar, the rest are tabs. */
+  tab = $state<Exclude<Panel, 'tree'>>('editor');
   shown = $state<Record<Panel, boolean>>({ tree: true, editor: true, info: true, graph: true, map: true });
   focusers: Partial<Record<Panel, () => void>> = {};
 
@@ -103,7 +105,8 @@ class Store {
   }
 
   focus(p: Panel) {
-    if (!this.shown[p]) this.shown[p] = true;
+    if (p === 'tree') this.shown.tree = true;
+    else this.tab = p;
     this.focused = p;
     queueMicrotask(() => this.focusers[p]?.());
   }
