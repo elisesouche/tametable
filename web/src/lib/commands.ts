@@ -137,6 +137,42 @@ export function showIssues() {
   store.pick(`Issues (${items.length})`, items);
 }
 
+/** Switch the server to another vault (recent list, a path, or a new vault), then reload. */
+export async function switchVault() {
+  const { current, recent } = await api.vaults();
+  const open = (path: string, create = false) =>
+    guard(async () => {
+      await api.openVault(path, create);
+      history.replaceState(null, '', location.pathname);
+      location.reload();
+    });
+  const items: PaletteItem[] = recent.map((v) => ({
+    label: v.name + (v.path === current ? '  (current)' : ''),
+    hint: v.valid ? v.path : `${v.path} (missing)`,
+    search: v.path,
+    run: () => (v.path === current ? undefined : open(v.path)),
+  }));
+  items.push(
+    {
+      label: 'Open another folder…',
+      hint: 'path to an existing vault',
+      run: async () => {
+        const path = await store.ask('Vault folder (path)', '~/');
+        if (path) await open(path);
+      },
+    },
+    {
+      label: 'New vault…',
+      hint: 'creates an empty vault in a new or empty folder',
+      run: async () => {
+        const path = await store.ask('New vault folder (path)', '~/');
+        if (path) await open(path, true);
+      },
+    },
+  );
+  store.pick('Switch vault', items);
+}
+
 function currentGeo(): [number, number] | null {
   const g = store.currentRecord?.fields.geo;
   return Array.isArray(g) && g.length >= 2 ? [Number(g[0]), Number(g[1])] : null;
@@ -159,6 +195,7 @@ export function commands(): Command[] {
     { keys: 'SPC', label: 'Find record', run: () => findRecord() },
     { keys: '.', label: 'Find record', run: () => findRecord() },
     { keys: 'f f', label: 'Find record', run: () => findRecord() },
+    { keys: 'v v', label: 'Switch vault', run: switchVault },
     { keys: 'h', label: 'Campaign home', run: () => store.open('campaign') },
     { keys: 'n n', label: 'New record', run: () => newRecord() },
     { keys: 'n c', label: 'New sub-note of this record', run: newChild },
@@ -202,7 +239,7 @@ export function commands(): Command[] {
 }
 
 export const PREFIXES: Record<string, string> = {
-  f: 'find', n: 'new', r: 'record', c: 'check', w: 'window', t: 'toggle', o: 'open', m: 'map',
+  f: 'find', n: 'new', r: 'record', c: 'check', w: 'window', t: 'toggle', o: 'open', m: 'map', v: 'vault',
 };
 
 /** Continuations of a pending leader sequence, for the which-key popup. */

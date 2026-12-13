@@ -1,7 +1,7 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use tametable_core::{Config, Vault};
+use tametable_core::{Config, Recents, Vault};
 
 #[derive(Parser)]
 #[command(
@@ -23,8 +23,8 @@ enum Cmd {
     },
     /// Serve the UI and API on localhost.
     Serve {
-        #[arg(default_value = ".")]
-        vault: PathBuf,
+        /// Vault folder. Defaults to the last vault you opened.
+        vault: Option<PathBuf>,
         #[arg(long, default_value_t = 7700)]
         port: u16,
         /// Built frontend directory (defaults to the repo's web/dist).
@@ -59,6 +59,16 @@ async fn main() -> anyhow::Result<()> {
             println!("Initialized vault in {}", dir.display());
         }
         Cmd::Serve { vault, port, web } => {
+            let recents_file = Recents::default_path();
+            let vault = match vault {
+                Some(v) => v,
+                None => Recents::load(recents_file.clone())
+                    .last()
+                    .map(PathBuf::from)
+                    .context(
+                        "no vault given and none opened before: run `tametable serve <vault>` once",
+                    )?,
+            };
             let v = Vault::open(&vault).with_context(|| format!("opening {}", vault.display()))?;
             let web = web.or_else(|| {
                 Some(PathBuf::from(concat!(
@@ -71,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
                 tametable_server::ServeOptions {
                     addr: ([127, 0, 0, 1], port).into(),
                     web_dir: web,
+                    recents_file,
                 },
             )
             .await?;

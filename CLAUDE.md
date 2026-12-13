@@ -80,7 +80,9 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - `nix develop -c cargo clippy --workspace --all-targets` (kept warning-free)
   - `nix develop -c cargo fmt --all`
   - In `web/`: `nix develop .. -c pnpm test`, `pnpm check` (svelte-check, kept at 0 errors and 0 warnings) and `pnpm build`
-- **Serve:** `cargo run -p tametable-cli -- serve <vault> [--port 7700]`.
+- **Launch:** `bin/tametable [vault] [--port N] [--no-open]` re-enters `nix develop`, builds stale web/Rust, serves, opens the browser. No vault means the last one (`Recents` in core, `~/.config/tametable/vaults.json`).
+- **Switch vault at runtime:** `GET /api/vaults`, `POST /api/vault/open {path, create?}` swap the served vault and restart the watcher; clients get a `{"type":"vault"}` WS message and reload. UI: `SPC v v`.
+- **Serve:** `cargo run -p tametable-cli -- serve [vault] [--port 7700]`.
   - It binds **127.0.0.1 only**.
   - It serves `web/dist`, located through a compile-time path to the repo.
   - For UI work, run `pnpm --dir web dev`; Vite proxies `/api`, `/files` and `/ws` to :7700.
@@ -151,9 +153,9 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was written by hand (by Claude) from the Org sources in `~/documents/ttrpg/Nephilim/plerome` (not a git repo; never write to it).
 
 - Original wording kept; only Org→Markdown syntax changed. Content was split into records and linked with `[[id]]` and ref keys.
-- Act 1 and Act 2 scenes form a DAG, with labelled `next` edges.
-- Material written by Claude in the sources is tagged `status: proposition` (`dossier-de-conception`, `acte-2-plan`, `la-commanderie/proposition-clos-bataille`). The Act 2 scenes were cut from `plan_CLAUDE.org`, so they are proposals too.
-- Only `places/tombeau-djeser` has `geo`; the user adds the rest in the UI (`SPC m p`). Geocoding through Nominatim was proposed as opt-in only, because it sends addresses to a third party.
+- Act 1 scenes form a DAG, with labelled `next` edges.
+- Material that Claude had written in the sources (canon notes, design dossier, Act 2 plan and Egypt brainstorm, the Clos Bataille proposal, the guest list) was removed from the vault at the user's request. It sits in `.tametable/trash/` of the vault.
+- **Locations:** a place is `address` (text) + `geo: [lat, lon]`. Every place except `appartement-de-castelcerf` (no address in the sources) has an address, and `geo` was filled with `tametable geocode`.
 
 ## Testing
 

@@ -47,6 +47,10 @@ export const api = {
   scenes: () => call<SceneGraph>('GET', '/api/graph/scenes'),
   places: () => call<{ features: PlaceFeature[] }>('GET', '/api/places'),
   issues: () => call<Issue[]>('GET', '/api/issues'),
+  vaults: () =>
+    call<{ current: string; recent: { path: string; name: string; valid: boolean }[] }>('GET', '/api/vaults'),
+  openVault: (path: string, create = false) =>
+    call<{ path: string }>('POST', '/api/vault/open', { path, create }),
 };
 
 /** URL of a vault file. */

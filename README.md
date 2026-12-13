@@ -128,6 +128,12 @@ cargo run -p tametable-cli -- serve ~/documents/ttrpg/Nephilim/plerome-vault
 cargo run -p tametable-cli -- check ~/documents/ttrpg/Nephilim/plerome-vault
 ```
 
+`bin/tametable [vault]` does all of this in one go: it builds what is stale,
+starts the server and opens the browser. With no argument it reopens the last
+vault (kept in `~/.config/tametable/vaults.json`). `SPC v v` in the UI switches
+vault (recent list, open a folder, or create a new vault). Symlink the script
+into your `PATH` to run it from anywhere.
+
 For UI work, keep `serve` running and use `pnpm --dir web dev` (Vite proxies to :7700).
 
 ### Vault layout

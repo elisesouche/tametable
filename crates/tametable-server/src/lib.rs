@@ -15,20 +15,26 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tametable_core::{Vault, VaultError, vault::Record};
+use tametable_core::{Config, Recents, Vault, VaultError, vault::Record};
 use tokio::sync::{RwLock, broadcast};
+use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
 pub struct AppState {
     pub vault: Arc<RwLock<Vault>>,
     pub events: broadcast::Sender<String>,
+    pub recents: Arc<std::sync::Mutex<Recents>>,
+    /// Keeps the current vault's file watcher alive; replaced on a switch.
+    watcher: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
 }
 
 pub struct ServeOptions {
     pub addr: SocketAddr,
     /// Built frontend (`web/dist`); not served when missing.
     pub web_dir: Option<PathBuf>,
+    /// Where the recent-vaults list lives; `None` keeps it in memory only.
+    pub recents_file: Option<PathBuf>,
 }
 
 struct ApiError(StatusCode, Value);
@@ -277,11 +283,6 @@ async fn ws(State(s): State<AppState>, up: WebSocketUpgrade) -> Response {
 }
 
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
-    let root = {
-        // root never changes after startup
-        let v = state.vault.try_read().expect("vault lock free at startup");
-        v.root.clone()
-    };
     let api = Router::new()
         .route("/config", get(get_config))
         .route("/records", get(list_records))
@@ -299,11 +300,13 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/backlinks", get(backlinks))
         .route("/graph/scenes", get(scene_graph))
         .route("/places", get(places))
-        .route("/issues", get(issues));
+        .route("/issues", get(issues))
+        .route("/vaults", get(list_vaults))
+        .route("/vault/open", post(open_vault));
     let mut app = Router::new()
         .nest("/api", api)
         .route("/ws", get(ws))
-        .nest_service("/files", ServeDir::new(root))
+        .route("/files/{*path}", get(files))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
     if let Some(dir) = web_dir.filter(|d| d.join("index.html").exists()) {
         let index = dir.join("index.html");
@@ -321,9 +324,8 @@ fn hashes(v: &Vault) -> HashMap<String, String> {
 }
 
 /// Watch the vault folder; on change, reload and broadcast what changed.
-fn spawn_watcher(state: AppState) -> anyhow::Result<impl Drop> {
+fn spawn_watcher(state: AppState, root: PathBuf) -> anyhow::Result<Box<dyn std::any::Any + Send>> {
     use notify_debouncer_full::{new_debouncer, notify::RecursiveMode};
-    let root = state.vault.try_read()?.root.clone();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut debouncer = new_debouncer(std::time::Duration::from_millis(150), None, move |res| {
         if let Ok(events) = res {
@@ -364,16 +366,123 @@ fn spawn_watcher(state: AppState) -> anyhow::Result<impl Drop> {
             );
         }
     });
-    Ok(debouncer)
+    // Dropping the debouncer closes the channel, which ends the task above.
+    Ok(Box::new(debouncer))
+}
+
+/// Raw vault files, resolved against the *current* vault root.
+async fn files(
+    State(s): State<AppState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
+    let root = s.vault.read().await.root.clone();
+    let req = axum::http::Request::builder()
+        .uri(format!("/{path}"))
+        .body(axum::body::Body::empty())
+        .expect("valid request");
+    match ServeDir::new(root).oneshot(req).await {
+        Ok(r) => r.into_response(),
+        Err(e) => match e {},
+    }
+}
+
+fn vault_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn is_vault(p: &std::path::Path) -> bool {
+    p.join(tametable_core::config::CONFIG_DIR)
+        .join(tametable_core::config::CONFIG_FILE)
+        .is_file()
+}
+
+async fn list_vaults(State(s): State<AppState>) -> Json<Value> {
+    let current = s.vault.read().await.root.clone();
+    let recent: Vec<Value> = s
+        .recents
+        .lock()
+        .unwrap()
+        .vaults
+        .iter()
+        .map(|p| json!({"path": p, "name": vault_name(p), "valid": is_vault(p)}))
+        .collect();
+    Json(json!({"current": current, "recent": recent}))
+}
+
+#[derive(Deserialize)]
+struct OpenBody {
+    path: String,
+    /// Create the vault if the folder is missing or empty.
+    #[serde(default)]
+    create: bool,
+    game: Option<String>,
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match (p, home) {
+        ("~", Some(h)) => h,
+        (p, Some(h)) if p.starts_with("~/") => h.join(&p[2..]),
+        (p, _) => PathBuf::from(p),
+    }
+}
+
+async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiResult<Value> {
+    let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, json!({"error": m}));
+    if b.path.trim().is_empty() {
+        return Err(bad("empty path".into()));
+    }
+    let path = expand_home(b.path.trim());
+    if !is_vault(&path) {
+        let empty = !path.exists()
+            || path
+                .read_dir()
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false);
+        if !b.create {
+            return Err(bad(format!(
+                "{} is not a vault (no .tametable/config.toml)",
+                path.display()
+            )));
+        }
+        if !empty {
+            return Err(bad(format!(
+                "{} is not empty and not a vault",
+                path.display()
+            )));
+        }
+        let config = Config {
+            game: b.game.unwrap_or_else(|| "generic".into()),
+            ..Config::default()
+        };
+        Vault::init(&path, &config).map_err(|e| bad(e.to_string()))?;
+    }
+    let vault = Vault::open(&path).map_err(|e| bad(e.to_string()))?;
+    let root = vault.root.clone();
+    let watcher = spawn_watcher(s.clone(), root.clone()).map_err(|e| bad(e.to_string()))?;
+    *s.vault.write().await = vault;
+    // Replacing the old watcher drops it, which stops its task.
+    *s.watcher.lock().unwrap() = Some(watcher);
+    s.recents.lock().unwrap().touch(&root);
+    let _ = s.events.send(json!({"type": "vault"}).to_string());
+    Ok(Json(json!({"path": root})))
 }
 
 pub async fn serve(vault: Vault, opts: ServeOptions) -> anyhow::Result<()> {
     let (events, _) = broadcast::channel(256);
+    let mut recents = Recents::load(opts.recents_file);
+    recents.touch(&vault.root);
+    let root = vault.root.clone();
     let state = AppState {
         vault: Arc::new(RwLock::new(vault)),
         events,
+        recents: Arc::new(std::sync::Mutex::new(recents)),
+        watcher: Arc::new(std::sync::Mutex::new(None)),
     };
-    let _watcher = spawn_watcher(state.clone())?;
+    let watcher = spawn_watcher(state.clone(), root)?;
+    *state.watcher.lock().unwrap() = Some(watcher);
     let app = router(state, opts.web_dir);
     let listener = tokio::net::TcpListener::bind(opts.addr).await?;
     println!("Tametable on http://{}", listener.local_addr()?);

@@ -139,6 +139,11 @@ class Store {
           this.notify(`${this.current} was deleted`);
         }
       }
+      if (msg.type === 'vault') {
+        // another tab switched vaults: everything we hold is stale
+        history.replaceState(null, '', location.pathname);
+        location.reload();
+      }
       // `focus` messages from other clients (e.g. Emacs) are followed later
     };
     ws.onclose = () => setTimeout(() => this.connect(), 1000);
