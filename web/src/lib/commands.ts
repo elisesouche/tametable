@@ -1,6 +1,6 @@
 // Commands and their Doom-style leader bindings (SPC …).
 import { api, ApiError } from './api';
-import { streetViewUrl } from './links';
+import { nextTarget, resolve, streetViewUrl } from './links';
 import * as outline from './cm/outline';
 import { isSide, isTab, setHashId, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
 
@@ -290,6 +290,54 @@ export function connectScene(from = store.current) {
         run: () => linkScenes(from, r.id),
       })),
   );
+}
+
+/** Index of the entry of `next` (a list) that leads to scene `to`, or -1. */
+function nextIndex(next: unknown[], to: string) {
+  return next.findIndex((e) => {
+    const t = nextTarget(e);
+    return !!t && resolve(t, store.byId)?.id === to;
+  });
+}
+
+const sceneTitle = (id: string) => store.byId.get(id)?.title ?? id;
+
+/** Remove the `next` link from scene `from` to scene `to` (with its label, if any). */
+export function unlinkScenes(from: string, to: string) {
+  return guard(async () => {
+    const { record } = await api.record(from);
+    const next = nextList(record.fields.next);
+    const i = nextIndex(next, to);
+    if (i < 0) return store.notify(`${sceneTitle(from)} does not lead to ${sceneTitle(to)}`);
+    await api.setField(from, 'next', next.filter((_, j) => j !== i));
+    await store.refresh();
+    store.notify(`Removed ${sceneTitle(from)} → ${sceneTitle(to)}`);
+  });
+}
+
+/**
+ * Insert a new scene on the link `from` → `to`: `from` now leads to the new
+ * scene (its entry keeps its place and label), which leads to `to`, in `from`'s act.
+ */
+export async function insertScene(from: string, to: string) {
+  const title = await store.ask(`New scene between ${sceneTitle(from)} and ${sceneTitle(to)}: title`);
+  if (!title) return;
+  await guard(async () => {
+    const { record } = await api.record(from);
+    const next = nextList(record.fields.next);
+    const i = nextIndex(next, to);
+    if (i < 0) return store.notify(`${sceneTitle(from)} does not lead to ${sceneTitle(to)}`);
+    // the new scene is complete before `from` points to it
+    const { id } = await api.create({ kind: 'scene', title });
+    await api.setField(id, 'next', [to]);
+    if (record.fields.act != null) await api.setField(id, 'act', record.fields.act);
+    const e = next[i];
+    next[i] = e && typeof e === 'object' && !Array.isArray(e) ? { ...e, to: id } : id;
+    await api.setField(from, 'next', next);
+    await store.refresh();
+    store.open(id);
+    store.notify(`${sceneTitle(from)} → ${title} → ${sceneTitle(to)}`);
+  });
 }
 
 /** Add `next: to` on scene `from` (the scene graph's drag-to-link, and `c`). */

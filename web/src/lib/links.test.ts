@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { joinPath, linkLabel, parseLinks, relpath, resolve } from './links';
+import { joinPath, linkLabel, nextTarget, parseLinks, refId, relpath, resolve } from './links';
 import type { Summary } from './types';
 
 const rec = (id: string, title: string, aliases: string[] = []): Summary => ({
@@ -42,6 +42,19 @@ describe('resolve and label', () => {
     expect(linkLabel({ target: 'theano', alias: 'elle', heading: null }, records)).toBe('elle');
     expect(linkLabel({ target: 'police', alias: null, heading: 'PV' }, records)).toBe('Police › PV');
     expect(linkLabel({ target: 'zzz', alias: null, heading: null }, records)).toBe('zzz');
+  });
+});
+
+describe('ref values', () => {
+  it('reads ids, wikilinks and {to, label}', () => {
+    expect(refId('theano')).toBe('theano');
+    expect(refId(' [[police/audition|the audition]] ')).toBe('police/audition');
+    expect(refId('[[intro#Début]]')).toBe('intro');
+    expect(refId('[[ ]]')).toBeNull();
+    expect(nextTarget({ to: '[[police]]', label: 'son adresse' })).toBe('police');
+    expect(nextTarget('encheres')).toBe('encheres');
+    expect(nextTarget({ label: 'x' })).toBeNull();
+    expect(nextTarget(3)).toBeNull();
   });
 });
 

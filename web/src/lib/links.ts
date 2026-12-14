@@ -75,6 +75,23 @@ export function resolve(target: string, records: Map<string, Summary>): Summary 
   return ix.ids.get(lower) ?? ix.names.get(lower);
 }
 
+/**
+ * The target of a ref value: `id`, `[[id]]`, `[[id|text]]` or `[[id#heading]]`.
+ * Same as the server's `markdown::ref_id`.
+ */
+export function refId(value: string): string | null {
+  let s = value.trim();
+  if (s.startsWith('[[') && s.endsWith(']]')) s = s.slice(2, -2);
+  s = s.split(/[|#]/)[0].trim();
+  return s || null;
+}
+
+/** The target of a `next` entry: a ref value, or `{to, label}`. */
+export function nextTarget(entry: unknown): string | null {
+  const v = entry && typeof entry === 'object' ? (entry as { to?: unknown }).to : entry;
+  return typeof v === 'string' ? refId(v) : null;
+}
+
 /** Display text of a link: alias, else the target's title, else the raw target. */
 export function linkLabel(l: Pick<ParsedLink, 'target' | 'alias' | 'heading'>, records: Map<string, Summary>): string {
   if (l.alias) return l.alias;

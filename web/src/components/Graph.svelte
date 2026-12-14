@@ -4,7 +4,7 @@
   import elk from 'cytoscape-elk';
   import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
-  import { connectScene, linkScenes, newScene } from '../lib/commands';
+  import { connectScene, insertScene, linkScenes, newScene, unlinkScenes } from '../lib/commands';
 
   cytoscape.use(elk);
 
@@ -20,6 +20,8 @@
   let reveal: string | null = null;
   /** Last selected node that had a real position: it stays put on screen across relayouts. */
   let anchor: string | null = null;
+  /** The link picked with a click; its toolbar floats at the arrow's middle (rendered coordinates). */
+  let link = $state<{ from: string; to: string; x: number; y: number } | null>(null);
 
   /**
    * Relayout when the graph's shape changed. One edit can refresh the graph several
@@ -83,6 +85,7 @@
       }
       laying = false;
       highlight();
+      if (link) pickLink(linkEdge()); // the edge was re-created (or is gone)
       const id = reveal;
       reveal = null;
       if (id) show(id);
@@ -118,12 +121,44 @@
     }
   }
 
+  function pickLink(e: cytoscape.EdgeSingular | null) {
+    cy.edges('.picked').removeClass('picked');
+    if (!e?.nonempty() || e.hasClass('ghost')) return void (link = null);
+    e.addClass('picked');
+    const m = e.renderedMidpoint();
+    link = { from: e.source().id(), to: e.target().id(), x: m.x, y: m.y };
+  }
+
+  const linkEdge = () => (link ? cy.getElementById(`${link.from}->${link.to}`) : null) as cytoscape.EdgeSingular | null;
+
+  function unlink() {
+    if (!link) return;
+    const { from, to } = link;
+    pickLink(null);
+    void unlinkScenes(from, to);
+  }
+
+  function insert() {
+    if (!link) return;
+    const { from, to } = link;
+    pickLink(null);
+    void insertScene(from, to);
+  }
+
   function scenes() {
     return cy.nodes().not('.act, .ghost') as cytoscape.NodeCollection;
   }
 
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (link) {
+      const act = { x: unlink, d: unlink, Delete: unlink, Backspace: unlink, i: insert, Escape: () => pickLink(null) }[e.key];
+      if (act) {
+        e.preventDefault();
+        return act();
+      }
+      pickLink(null);
+    }
     const cur = selected ? cy.getElementById(selected) : null;
     const byY = (c: cytoscape.NodeCollection) =>
       (c.toArray() as cytoscape.NodeSingular[]).sort((a, b) => a.position('y') - b.position('y'));
@@ -238,6 +273,8 @@
           'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: cssVar('--muted'),
           'text-background-color': cssVar('--bg'), 'text-background-opacity': 1, 'text-background-padding': '2px',
         } },
+        { selector: 'edge.hover', style: { 'line-color': cssVar('--accent-dim'), 'target-arrow-color': cssVar('--accent-dim'), width: 2 } },
+        { selector: 'edge.picked', style: { 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), width: 2.5 } },
         { selector: 'node.ghost', style: { width: 1, height: 1, opacity: 0, label: '', events: 'no' } },
         { selector: 'edge.ghost', style: {
           'line-style': 'dashed', 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), events: 'no',
@@ -248,7 +285,14 @@
     // cytoscape's mousedown blurs the focused element (and cancels the default focus):
     // take focus after it, or the panel keys go nowhere (or to the editor)
     cy.on('tapstart', () => host.focus());
+    // click an arrow to pick it (toolbar: insert a scene, unlink); click elsewhere to drop it
+    cy.on('tap', 'edge', (e) => pickLink(e.target));
+    cy.on('tap', (e) => { if (e.target === cy) pickLink(null); });
+    cy.on('viewport', () => { if (link) pickLink(linkEdge()); });
+    cy.on('mouseover', 'edge', (e) => { e.target.addClass('hover'); host.style.cursor = 'pointer'; });
+    cy.on('mouseout', 'edge', (e) => { e.target.removeClass('hover'); host.style.cursor = ''; });
     cy.on('tap', 'node', (e) => {
+      pickLink(null);
       const n = e.target as cytoscape.NodeSingular;
       if (n.hasClass('act')) return;
       select(n.id());
@@ -280,11 +324,24 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="graph" tabindex="-1" bind:this={host} onkeydown={onKey} onfocus={() => (store.focused = 'scenes')} role="application" aria-label="Scene graph"></div>
+{#if link}
+  <!-- mousedown is cancelled so that keyboard focus stays on the graph -->
+  <div class="linkbar" style:left="{link.x}px" style:top="{link.y}px" role="toolbar" tabindex="-1" onmousedown={(e) => e.preventDefault()}>
+    <button onclick={insert} title="Insert a new scene on this link (i)">+ scene</button>
+    <button onclick={unlink} title="Delete this link (x)">× unlink</button>
+  </div>
+{/if}
 {#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
-<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit · click a link: <kbd>i</kbd> insert scene, <kbd>x</kbd> unlink</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
   .empty { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--muted); }
+  .linkbar {
+    position: absolute; transform: translate(-50%, calc(-100% - 8px)); display: flex; gap: 2px; padding: 2px;
+    background: var(--bg); border: 1px solid var(--accent); font-size: .75rem; white-space: nowrap;
+  }
+  .linkbar button { padding: 1px 6px; }
+  .linkbar button:hover { background: var(--bg-hover); }
   .keys { position: absolute; left: .6rem; bottom: .3rem; margin: 0; font-size: .7rem; color: var(--muted); pointer-events: none; }
 </style>

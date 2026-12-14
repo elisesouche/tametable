@@ -175,7 +175,8 @@ left pane. Drag the dividers to resize; the layout is remembered.
 The scene graph: `h/l` follow edges, `j/k` within a column, `Enter` opens, `a` adds
 a scene after the selected one, `c` links the selected scene to another.
 With the mouse, drag a scene onto another to link them, or onto empty space to
-create a scene after it.
+create a scene after it. Click a link to delete it (`x`) or to insert a new scene
+into it (`i`).
 The record graph and local graph: `n/p` walk the current record's neighbours,
 `Enter` opens, `f` fits, `c` centres; `+/-` change the local graph's depth.
 The map: any record with a `geo` gets a pin in its kind's colour; hover for details,
