@@ -81,8 +81,14 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - `nix develop -c cargo clippy --workspace --all-targets` (kept warning-free)
   - `nix develop -c cargo fmt --all`
   - In `web/`: `nix develop .. -c pnpm test`, `pnpm check` (svelte-check, kept at 0 errors and 0 warnings) and `pnpm build`
-- **Launch:** `bin/tametable [vault] [--port N] [--no-open]` re-enters `nix develop`, builds stale web/Rust, serves, opens the browser. No vault means the last one (`Recents` in core, `~/.config/tametable/vaults.json`).
+- **Tasks:** the `justfile` is the entry point (`just` lists them): `serve [vault] [port]`, `desktop [vault]`, `dev <vault>` (Vite + debug server), `web`, `test`, `fmt`, `e2e <vault>`. `bin/tametable [vault] [port]` is a shim for `just serve` that enters `nix develop` (`NO_OPEN=1` skips the browser).
+- **Launch (`just serve`):** builds the UI and server, serves, opens the browser, or switches the vault of a server already running. No vault means the last one (`Recents` in core, `~/.config/tametable/vaults.json`).
 - **Switch vault at runtime:** `GET /api/vaults`, `POST /api/vault/open {path, create?}` swap the served vault and restart the watcher; clients get a `{"type":"vault"}` WS message and reload. UI: `SPC v v`.
+- **Desktop app** (`crates/tametable-desktop`, Tauri 2): the same server in-process on `127.0.0.1:7711` (random port if taken; fixed so localStorage survives), UI baked in via the server's `embed-ui` feature (`web/dist` must be built first), shown in a webview.
+  - **Not a workspace member** (own `[workspace]`, own `target/` and `Cargo.lock`), so `cargo test --workspace` doesn't need webkit. Build: `pnpm --dir web build`, then `cd crates/tametable-desktop && nix develop ../.. -c cargo build --release`. Binary: `target/release/tametable-desktop [vault]`. Bundles (deb/AppImage) need `cargo-tauri`; not set up.
+  - Start: argument, else the last vault, else **no vault**: the server runs with `Vault::empty()` (also for `tametable serve` with no recents), a `require_vault` middleware answers 409 `{no_vault}` to everything except `/ws`, `/api/vaults`, `/api/vault/open`, `/api/geocode`, and the UI (`store.noVault`) opens the `SPC v v` finder by itself. There is no separate welcome page. External links and `target=_blank` open in the system browser.
+  - The flake shell carries webkitgtk_4_1 etc. On Wayland, `WEBKIT_DISABLE_DMABUF_RENDERER=1` may be needed.
+  - Not checked by hand: the Tauri window itself (the empty-start flow was checked in headless Chromium against the same server).
 - **Serve:** `cargo run -p tametable-cli -- serve [vault] [--port 7700]`.
   - It binds **127.0.0.1 only**.
   - It serves `web/dist`, located through a compile-time path to the repo.

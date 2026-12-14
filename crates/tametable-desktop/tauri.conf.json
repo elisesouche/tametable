@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tametable",
+  "version": "0.1.0",
+  "identifier": "one.souche.tametable",
+  "build": { "frontendDist": "./ui-stub" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "Prepare tabletop RPG campaigns from plain Markdown vaults",
+    "icon": ["icons/icon.png"]
+  }
+}
