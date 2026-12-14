@@ -20,6 +20,13 @@ export function setupVim() {
   if (done) return;
   done = true;
   const view = (cm: CodeMirror) => (cm as unknown as { cm6: EditorView }).cm6;
+  // j/k move by screen lines, like Emacs visual-line-mode with evil-respect-visual-line-mode
+  // (<Down>/<Up> map to j/k). Only in normal and visual: after an operator (dj, yk…) the
+  // default linewise j/k still apply, since vim matches those in the operatorPending context.
+  for (const context of ['normal', 'visual']) {
+    Vim.mapCommand('j', 'motion', 'moveByDisplayLines', { forward: true }, { context });
+    Vim.mapCommand('k', 'motion', 'moveByDisplayLines', { forward: false }, { context });
+  }
   Vim.defineAction('ttLeader', () => startLeader());
   Vim.mapCommand('<Space>', 'action', 'ttLeader', {}, { context: 'normal' });
   Vim.defineAction('ttFollow', (cm: CodeMirror) => {

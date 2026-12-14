@@ -74,11 +74,14 @@
     queueMicrotask(() => el?.querySelector('.cursor')?.scrollIntoView({ block: 'nearest' }));
   });
 
+  function jump(id: string | undefined) {
+    if (id) cursor = id;
+    queueMicrotask(() => el.querySelector('.cursor')?.scrollIntoView({ block: 'nearest' }));
+  }
+
   function move(delta: number) {
     const i = visible.findIndex((r) => r.id === cursor);
-    const next = visible[Math.max(0, Math.min(visible.length - 1, (i < 0 ? 0 : i) + delta))];
-    if (next) cursor = next.id;
-    queueMicrotask(() => el.querySelector('.cursor')?.scrollIntoView({ block: 'nearest' }));
+    jump(visible[Math.max(0, Math.min(visible.length - 1, (i < 0 ? 0 : i) + delta))]?.id);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -87,8 +90,8 @@
     switch (e.key) {
       case 'j': case 'ArrowDown': move(1); break;
       case 'k': case 'ArrowUp': move(-1); break;
-      case 'g': cursor = visible[0]?.id ?? null; break;
-      case 'G': cursor = visible.at(-1)?.id ?? null; break;
+      case 'g': jump(visible[0]?.id); el.scrollTop = 0; break;
+      case 'G': jump(visible.at(-1)?.id); break;
       case 'Enter': case 'l': case 'o': if (cursor) store.open(cursor); break;
       case 'n': newRecord(row && row.kind !== 'campaign' ? row.kind : undefined); break;
       case 'r': if (cursor) renameRecord(cursor); break;

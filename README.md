@@ -135,9 +135,13 @@ The record graph and local graph: `n/p` walk the current record's neighbours,
 The map: any record with a `geo` gets a pin in its kind's colour; hover for details,
 names show from zoom 12. `n/p` cycles pins, `Enter` opens. The ⌖ next to an
 address or a located ref in the record header shows it on the map. The tree:
-`j/k`, `Enter`, `n r m d`.
+`j/k`, `g/G` (top / bottom), `Enter`, `n r m d`.
 
 #### Outline editing (org-mode style)
+
+In the editor, `j/k` move by screen lines on wrapped text, like Emacs's
+`visual-line-mode` under evil; after an operator (`dj`, `yk`…) they still act
+on whole lines.
 
 Headings and list items behave like Org outlines, with Doom's evil-org keys
 (normal mode unless noted; `M-` is Alt):
