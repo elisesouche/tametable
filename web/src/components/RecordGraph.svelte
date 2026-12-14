@@ -165,6 +165,9 @@
         { selector: 'edge.near', style: { 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), 'line-opacity': 1, width: 1.6 } },
       ],
     });
+    // cytoscape's mousedown blurs the focused element (and cancels the default focus):
+    // take focus after it, or the panel keys go nowhere (or to the editor)
+    cy.on('tapstart', () => host.focus());
     cy.on('tap', 'node', (e) => {
       selected = (e.target as cytoscape.NodeSingular).id();
       store.open(selected);

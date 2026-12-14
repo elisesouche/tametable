@@ -122,6 +122,9 @@
         } },
       ],
     });
+    // cytoscape's mousedown blurs the focused element (and cancels the default focus):
+    // take focus after it, or the panel keys go nowhere (or to the editor)
+    cy.on('tapstart', () => host.focus());
     cy.on('tap', 'node', (e) => {
       const n = e.target as cytoscape.NodeSingular;
       if (n.hasClass('act')) return;
