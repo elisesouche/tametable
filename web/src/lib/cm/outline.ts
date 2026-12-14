@@ -2,6 +2,7 @@
 // vim z-commands), structure motions (gh gj gk gl, ]h [h) and structure
 // editing (M-h/j/k/l, C-RET…). The structure logic is in ../outline.ts; this
 // file maps it onto editor state, folds and keys.
+import { completionStatus } from '@codemirror/autocomplete';
 import { type EditorState, type Extension, Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { codeFolding, foldEffect, foldedRanges, unfoldEffect } from '@codemirror/language';
@@ -370,8 +371,8 @@ const keys = keymap.of([
   { key: 'Alt-Enter', run: (v) => thenInsert(v, insertBelow(v)) },
   { key: 'Mod-Shift-Enter', run: (v) => thenInsert(v, insertAbove(v)) },
   { key: 'Alt-Shift-Enter', run: (v) => thenInsert(v, insertAbove(v)) },
-  // in insert mode, TAB / S-TAB on a list item indent and outdent it
-  { key: 'Tab', run: (v) => insertMode(v) && onItem(v.state) && demote(v) },
+  // in insert mode, TAB / S-TAB on a list item indent and outdent it (unless TAB accepts a completion)
+  { key: 'Tab', run: (v) => insertMode(v) && completionStatus(v.state) == null && onItem(v.state) && demote(v) },
   { key: 'Shift-Tab', run: (v) => insertMode(v) && onItem(v.state) && promote(v) },
 ]);
 

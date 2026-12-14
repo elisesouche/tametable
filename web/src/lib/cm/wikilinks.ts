@@ -1,8 +1,15 @@
 // [[wikilinks]]: shown as their target's title unless the cursor is on them,
 // completed on `[[`, followed with `gd` or a click.
-import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
-import { RangeSetBuilder, StateEffect, type Extension } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import {
+  acceptCompletion,
+  autocompletion,
+  closeCompletion,
+  moveCompletionSelection,
+  type CompletionContext,
+  type CompletionResult,
+} from '@codemirror/autocomplete';
+import { Prec, RangeSetBuilder, StateEffect, type Extension } from '@codemirror/state';
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { orderless } from '../orderless';
 import { linkLabel, parseLinks, resolve, type ParsedLink } from '../links';
 import type { Summary } from '../types';
@@ -121,6 +128,21 @@ function completion(opts: WikilinkOptions) {
   };
 }
 
+/**
+ * Doom's company/corfu keys on top of the default ones (arrows, Enter): C-n / C-p
+ * move, TAB accepts, ESC closes the popup and still leaves insert mode. Each one
+ * returns false when no popup is open, so vim and the outline keys get the key.
+ * Listed before `autocompletion()`, so they run before its own keymap.
+ */
+const completionKeys = Prec.highest(
+  keymap.of([
+    { key: 'Ctrl-n', run: moveCompletionSelection(true) },
+    { key: 'Ctrl-p', run: moveCompletionSelection(false) },
+    { key: 'Tab', run: acceptCompletion },
+    { key: 'Escape', run: (v) => (closeCompletion(v), false) },
+  ]),
+);
+
 export function wikilinks(opts: WikilinkOptions): Extension[] {
-  return [plugin(opts), autocompletion({ override: [completion(opts)], icons: false })];
+  return [plugin(opts), completionKeys, autocompletion({ override: [completion(opts)], icons: false })];
 }

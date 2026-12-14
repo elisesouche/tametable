@@ -102,6 +102,7 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | `SPC SPC`, `SPC f f` | find record (`SPC f s/p/c/j/n/e/h`: by kind) |
 | `M-x`, `SPC :` | run any command by name |
 | `gd`, click | follow link; `C-o` / `C-i` back / forward |
+| `[[` (insert) | link completion: `C-n` / `C-p` move, `TAB` or `RET` accepts, `ESC` closes and leaves insert mode |
 | `SPC n n`, `SPC n c`, `SPC n s` | new record, new sub-note, new scene after this one |
 | `SPC r l` | link this scene to a next scene |
 | `SPC r r/m/d` | rename (rewrites links), move kind, delete (to `.tametable/trash`) |
@@ -145,7 +146,7 @@ Headings and list items behave like Org outlines, with Doom's evil-org keys
 | `M-H` / `M-L` | promote / demote a heading's whole subtree |
 | `M-k` / `M-j` (also insert) | move a subtree or item (with its children) past its sibling; elsewhere, the line |
 | `C-RET` / `C-S-RET` (also insert) | new heading or item below the subtree / above, in insert mode (`M-RET` too) |
-| `TAB` / `S-TAB` in insert mode | indent / outdent the list item |
+| `TAB` / `S-TAB` in insert mode | indent / outdent the list item (unless a completion popup is open) |
 | `RET` | on a task item, toggle `[ ]` / `[x]`; on a link, follow it |
 | `SPC s i` | jump to a heading of this record |
 | `SPC e …` | the same from the leader / `M-x`, plus `SPC e x` (add or toggle a checkbox), `SPC e -` (cycle the list bullet), `SPC e *` (turn a line or item into a heading and back) |
