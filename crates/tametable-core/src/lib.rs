@@ -4,8 +4,10 @@
 pub mod config;
 pub mod markdown;
 pub mod recents;
+pub mod settings;
 pub mod vault;
 
 pub use config::Config;
 pub use recents::Recents;
+pub use settings::Settings;
 pub use vault::{Issue, LinkEdge, Record, SceneGraph, Vault, VaultError};

@@ -3,7 +3,7 @@
 import { StateEffect, StateField, type Extension } from '@codemirror/state';
 import { EditorView, hoverTooltip, showTooltip, type Tooltip } from '@codemirror/view';
 import { api } from '../api';
-import { excerpt, plainText, resolve, type ParsedLink } from '../links';
+import { bookTarget, excerpt, locLabel, plainText, resolve, type ParsedLink } from '../links';
 import { store } from '../store.svelte';
 import type { FullRecord } from '../types';
 import { linkAt } from './wikilinks';
@@ -26,10 +26,27 @@ function el(tag: string, cls: string, text = ''): HTMLElement {
   return e;
 }
 
-const plain = (line: string) => plainText(line, store.byId);
+const plain = (line: string) => plainText(line, store.byId, store.books);
+
+/** The text of a cited book page, at most a dozen lines. */
+async function bookPreview(book: string, loc: string | null): Promise<HTMLElement | null> {
+  const b = store.books.get(book);
+  if (!b) return null;
+  const [u] = await api.units(book, loc ?? undefined, 1);
+  const dom = el('div', 'tt-preview');
+  const head = el('div', 'tt-preview-head');
+  head.append(el('strong', '', b.title), el('span', 'tt-preview-kind', u ? locLabel(u.loc, b.page_offset) : ''));
+  dom.append(head);
+  const lines = excerpt(u?.text ?? '', null, 12, 700);
+  if (!lines.length) dom.append(el('div', 'tt-preview-empty', 'No text on this page'));
+  for (const line of lines) dom.append(el('div', 'tt-preview-line', line || ' '));
+  return dom;
+}
 
 /** The preview of a link's target, or null if the link is broken. */
 async function previewDom(l: ParsedLink): Promise<HTMLElement | null> {
+  const book = bookTarget(l.target);
+  if (book !== null) return bookPreview(book, l.heading);
   const r = resolve(l.target, store.byId);
   if (!r) return null;
   const { record, text } = await fetchRecord(r.id);
@@ -79,7 +96,7 @@ export async function previewAtCursor(view: EditorView) {
   const l = linkAt(view);
   if (!l) return store.notify('No link under the cursor');
   const dom = await previewDom(l).catch((e) => (store.notify(`Cannot preview: ${(e as Error).message}`), null));
-  if (!dom) return store.notify(`No record "${l.target}"`);
+  if (!dom) return store.notify(bookTarget(l.target) !== null ? `No book "${bookTarget(l.target)}" in the library` : `No record "${l.target}"`);
   if (linkAt(view)?.from !== l.from) return; // the cursor moved meanwhile
   view.dispatch({ effects: setPreview.of(tooltip(l, dom)) });
 }

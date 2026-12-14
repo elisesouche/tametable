@@ -16,11 +16,7 @@ pub struct Recents {
 impl Recents {
     /// `~/.config/tametable/vaults.json`, honoring `XDG_CONFIG_HOME`.
     pub fn default_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("tametable").join("vaults.json"))
+        config_dir().map(|d| d.join("vaults.json"))
     }
 
     /// Load from `file`; a missing or unreadable file gives an empty list.
@@ -56,6 +52,15 @@ impl Recents {
             let _ = std::fs::write(f, text);
         }
     }
+}
+
+/// `~/.config/tametable`, honoring `XDG_CONFIG_HOME`.
+pub fn config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("tametable"))
 }
 
 #[cfg(test)]

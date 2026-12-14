@@ -2,7 +2,8 @@
 import { api, ApiError } from './api';
 import { nextTarget, resolve, streetViewUrl } from './links';
 import * as outline from './cm/outline';
-import { isSide, isTab, setHashId, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
+import { findBook, glossary, searchLibrary } from './library';
+import { isSide, isTab, setHashId, SIDES, store, type Panel, type PaletteItem } from './store.svelte';
 import type { Summary } from './types';
 
 export interface Command {
@@ -142,6 +143,8 @@ export function showIssues() {
         return { label: `Cycle: ${i.ids.join(' → ')}`, hint: 'scenes', run: () => store.open(i.ids[0]) };
       case 'config-error':
         return { label: `config.toml: ${i.error}`, hint: 'the last good config is in use', run: () => {} };
+      case 'bad-book-ref':
+        return { label: `Unknown book citation [[${i.target}]]`, hint: i.from, run: () => store.open(i.from) };
       case 'duplicate-id':
         return { label: `Duplicate id ${i.id}`, hint: i.paths.join(', '), run: () => {} };
       default:
@@ -239,12 +242,13 @@ function windowMove(dir: 'h' | 'j' | 'k' | 'l') {
 
 /** Cycle the left pane's tabs, focusing the new one. */
 function cycleTab(step: number) {
-  const i = TABS.findIndex((t) => t.id === store.layout.tab);
-  store.focus(TABS[(i + step + TABS.length) % TABS.length].id);
+  const tabs = store.tabs;
+  const i = tabs.findIndex((t) => t.id === store.layout.tab);
+  store.focus(tabs[(i + step + tabs.length) % tabs.length].id);
 }
 
 const TAB_KEYS: Record<Panel, string> = {
-  tree: 't', scenes: 's', graph: 'g', map: 'm', editor: 'e', backlinks: 'b', local: 'l',
+  tree: 't', scenes: 's', graph: 'g', map: 'm', library: 'r', editor: 'e', backlinks: 'b', local: 'l',
 };
 
 // ------------------------------------------------------------ scene DAG
@@ -429,7 +433,12 @@ export function commands(): Command[] {
     { keys: 't b', label: 'Toggle backlinks panel', run: () => store.toggleSide('backlinks') },
     { keys: 't l', label: 'Toggle local graph panel', run: () => store.toggleSide('local') },
     { keys: 'o e', label: 'Editor', run: () => store.focus('editor') },
-    ...[...TABS, ...SIDES].map((p) => ({ keys: `o ${TAB_KEYS[p.id]}`, label: p.label, run: () => store.focus(p.id) })),
+    ...[...store.tabs, ...SIDES].map((p) => ({ keys: `o ${TAB_KEYS[p.id]}`, label: p.label, run: () => store.focus(p.id) })),
+    { keys: 's r', label: 'Search the library (rules, lore)', run: () => searchLibrary() },
+    { keys: 's g', label: 'Glossary of the books', run: glossary },
+    { keys: 'f b', label: 'Open a book', run: findBook },
+    { keys: 'o c', label: 'Chat with Claude about this record', run: () => chat(false) },
+    { keys: 'o C', label: 'Continue the last chat', run: () => chat(true) },
     {
       keys: 'm p',
       label: 'Place pin: click on the map',
@@ -546,4 +555,19 @@ export function installKeys() {
     },
     true,
   );
+}
+
+/** Open Claude Code in a terminal on the vault (read-only, with the
+ *  tametable MCP tools), about the current record, with an optional first
+ *  question; or continue the last chat. */
+async function chat(resume: boolean) {
+  const id = store.currentRecord?.id;
+  const question = await store.ask(resume ? 'Continue the chat (optional message)' : 'Ask Claude (optional)');
+  if (question === null) return;
+  try {
+    const r = await api.chat({ id, question: question || undefined, continue: resume });
+    store.notify(`Chat opened in ${r.terminal.split('/').pop()}`);
+  } catch (e) {
+    store.notify(`Chat: ${(e as Error).message}`);
+  }
 }

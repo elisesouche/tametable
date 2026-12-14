@@ -84,6 +84,98 @@ into your `PATH` to run it from anywhere.
 
 For UI work, keep `serve` running and use `pnpm --dir web dev` (Vite proxies to :7700).
 
+### Books: the library
+
+A game's books (rules, lore, scenarios) are declared once in a *library
+manifest*, `library.toml`, which every vault of that game points at with
+`library = "../library.toml"` in `.tametable/config.toml`:
+
+```toml
+name = "Nephilim Légende"
+strip = ['^- \S+@\S+ - \d{8}/']   # regexps: lines dropped from every page (watermarks…)
+
+[[book]]
+id = "quintessence"               # used in citations: [[book:quintessence#42]]
+title = "Quintessence (Livre 0)"
+path = "bouquins (arthur)/livre_0_v3_avec_scenario.pdf"   # relative to library.toml
+kind = "rules"                    # rules | lore | scenario | aid
+page_offset = 0                   # printed page = PDF page − offset (display only)
+# format = "pdf" | "images" (a folder of scans) | "text" (md/txt) | "command"
+# command = ["my-extractor", "{path}"]   # prints JSON lines {"loc", "text"}
+```
+
+```sh
+tametable library init ~/documents/ttrpg/Nephilim   # starter manifest listing every PDF
+tametable library index <vault>    # extract (pdftotext) and index; incremental
+tametable library check <vault> -v # pages per book, and those extraction got wrong
+tametable library search "pesée de Maât" --target <vault>
+tametable library enrich <vault> --dry-run   # see below
+```
+
+Extraction keeps one *unit* per page (per heading for text sources). A quality
+gate flags pages whose text is missing or garbled: scans, broken text layers.
+The extracted text lives in the cache (`~/.cache/tametable/library/`); search is
+local and French-aware (stemming, accents and stop words ignored).
+
+`library enrich` runs the LLM stages through `claude -p`, with your Claude
+login. It is never automatic, it is resumable, and it writes reviewable files
+next to the manifest, in `library/<book>/`:
+
+- `--repair`: each flagged page is rendered to an image that Claude
+  transcribes, into `repaired/p0042.md`.
+- `--toc`: the PDF's outline when it has one (no LLM), else Claude reads the
+  first lines of every page. Writes `sections.json`.
+- `--sections`: a summary and the named entities of each section (at most 15
+  pages a call), in `sections/NNN-slug.md`, merged into `entities.json` (the
+  glossary).
+
+With no stage flag, all three run. `--book id` limits it to some books,
+`--pages 3,7-9` repairs exactly these pages, `--budget-usd` stops once the
+reported cost reaches it, `--force` redoes what exists. A file you edited by
+hand is never overwritten; a repaired page you edit counts as yours. Models and
+parallelism come from `~/.config/tametable/settings.toml`:
+
+```toml
+[llm]
+command = "claude"
+repair_model = "sonnet"
+enrich_model = "haiku"
+jobs = 4
+
+[chat]
+# argv; {cwd} and {title} are replaced, the claude command line is appended.
+# Default: $TERMINAL, else the first of kitty, ghostty, foot, alacritty, wezterm, xterm.
+terminal = ["kitty", "--directory", "{cwd}", "--title", "{title}", "--"]
+```
+
+The prompts are French; put your own in `library/prompts/{repair,toc,section}.md`
+(placeholders `{book}`, `{page}`, `{file}`, `{title}`, `{range}`, `{text}`).
+
+In the UI, the **Library** tab lists the books by kind, their contents and the
+glossary, and reads them: the PDF (`t` switches to the extracted or repaired
+text), `J/K` pages, `+/-` zoom, `o` contents, `/` search this book, `y` copy a
+citation. Cite a page anywhere as `[[book:<id>#<page>]]`: the editor shows it
+as "§ Title p. 42", `gd` opens the reader there and `K` previews the page.
+
+The tab runs the library tasks too, each a key away (listed at its bottom):
+`i` re-indexes what changed, `I` extracts every book again, and `e` enriches the
+book under the cursor (or every book, from a kind row): pick the stage (`r`
+repair, `t` contents, `s` summaries and glossary, `a` all), read the dry-run
+estimate, then `RET` runs it (`f` force, `b` budget). The log shows under the
+list; `x` stops a running task or hides the log.
+
+### Chatting with Claude about the campaign
+
+`SPC o c` opens Claude Code in a terminal, in the vault, about the current
+record (with an optional first question); `SPC o C` continues the last chat.
+Claude is read-only there: its only tools are Read, Grep, Glob and Tametable's
+MCP server (`tametable mcp <vault>`: records with their links and backlinks, the
+scene graph, book search and pages, the glossary). It cites books and records
+as links you can follow. Its persona is the vault's `.tametable/assistant.md`.
+
+To use the MCP server from any Claude Code session:
+`claude --mcp-config '{"mcpServers":{"tametable":{"command":"tametable","args":["mcp","<vault>"]}}}'`.
+
 ### Vault layout
 
 `campaign.md` at the root, then one folder per kind: `scenes/ places/
@@ -109,8 +201,10 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | `SPC r l` | link this scene to a next scene |
 | `SPC r r/m/d` | rename (rewrites links), move kind, delete (to `.tametable/trash`) |
 | `SPC w h/j/k/l` | move between the left pane, the editor and the panel under it |
-| `SPC [`, `SPC ]` | previous / next tab of the left pane (Records, Scenes, Graph, Map) |
-| `SPC o t/s/g/m/e/b/l` | open records, scenes, graph, map, editor, backlinks, local graph |
+| `SPC [`, `SPC ]` | previous / next tab of the left pane (Records, Scenes, Graph, Map, Library) |
+| `SPC o t/s/g/m/r/e/b/l` | open records, scenes, graph, map, library, editor, backlinks, local graph |
+| `SPC s r`, `SPC s g`, `SPC f b` | search the books, the books' glossary, open a book |
+| `SPC o c`, `SPC o C` | chat with Claude about this record, continue the last chat |
 | `SPC t t`, `SPC t b`, `SPC t l` | toggle the left pane, the backlinks panel, the local graph panel |
 | `SPC m a`, `SPC m g` | search an address (OpenStreetMap) / use the `address` field, and set the location |
 | `SPC m m`, `SPC m p`, `SPC m s` | show this record on the map, place its pin by clicking the map, StreetView |

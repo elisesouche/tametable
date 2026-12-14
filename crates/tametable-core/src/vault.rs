@@ -11,6 +11,12 @@ pub const CAMPAIGN_KIND: &str = "campaign";
 /// Suffix of the temp files `atomic_write` renames into place.
 pub const TMP_SUFFIX: &str = ".tametable-tmp";
 
+/// The default persona of the chat assistant, written by [`Vault::init`].
+const ASSISTANT: &str = "# Assistant\n\n\
+<!-- Who Claude is when you chat about this campaign (SPC o c). It goes first in\n\
+its system prompt; Tametable adds how to use the vault and the books. -->\n\n\
+You are a curious, inquisitive and creative writing partner for this campaign.\n";
+
 /// Where `delete` moves records: `<root>/.tametable/trash/`.
 pub fn trash_dir(root: &Path) -> PathBuf {
     root.join(CONFIG_DIR).join("trash")
@@ -52,12 +58,21 @@ pub struct Record {
 }
 
 impl Record {
-    /// Every link target, unresolved: body wikilinks, then frontmatter refs.
+    /// Every link target to a record, unresolved: body wikilinks, then
+    /// frontmatter refs. Book citations (`[[book:…]]`) are not records.
     pub fn targets(&self) -> impl Iterator<Item = &str> {
         self.links
             .iter()
             .map(|l| l.target.as_str())
+            .filter(|t| crate::markdown::book_target(t).is_none())
             .chain(self.refs.iter().map(|r| r.target.as_str()))
+    }
+
+    /// Book citations in the body: `(book id, locator)`.
+    pub fn book_links(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.links.iter().filter_map(|l| {
+            crate::markdown::book_target(&l.target).map(|b| (b, l.heading.as_deref()))
+        })
     }
 }
 
@@ -91,6 +106,12 @@ pub enum Issue {
     },
     IsolatedScene {
         id: String,
+    },
+    /// A `[[book:…#…]]` citation to a book or locator the library lacks.
+    /// Reported by whoever has the library (server, CLI), not by `Vault`.
+    BadBookRef {
+        from: String,
+        target: String,
     },
 }
 
@@ -258,12 +279,17 @@ impl Vault {
         self.root.as_os_str().is_empty()
     }
 
-    /// Initialize an empty vault: config file and kind folders.
+    /// Create a vault: the config, one folder per kind, and the persona of the
+    /// chat assistant (`.tametable/assistant.md`), which the GM rewrites.
     pub fn init(root: &Path, config: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(root.join(CONFIG_DIR))?;
         std::fs::write(Config::path(root), config.to_toml())?;
         for k in &config.kinds {
             std::fs::create_dir_all(root.join(&k.dir))?;
+        }
+        let assistant = root.join(CONFIG_DIR).join("assistant.md");
+        if !assistant.exists() {
+            std::fs::write(assistant, ASSISTANT)?;
         }
         Ok(())
     }

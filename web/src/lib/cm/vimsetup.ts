@@ -7,10 +7,10 @@ import { linkAt } from './wikilinks';
 import { previewAtCursor } from './preview';
 import { cycle, setupOutlineVim, toggleCheckbox } from './outline';
 
-let follow: (target: string) => void = () => {};
+let follow: (target: string, heading: string | null) => void = () => {};
 let save: () => void = () => {};
 
-export function setVimHandlers(h: { follow: (target: string) => void; save: () => void }) {
+export function setVimHandlers(h: { follow: (target: string, heading: string | null) => void; save: () => void }) {
   follow = h.follow;
   save = h.save;
 }
@@ -31,7 +31,7 @@ export function setupVim() {
   Vim.mapCommand('<Space>', 'action', 'ttLeader', {}, { context: 'normal' });
   Vim.defineAction('ttFollow', (cm: CodeMirror) => {
     const l = linkAt(view(cm));
-    if (l) follow(l.target);
+    if (l) follow(l.target, l.heading);
   });
   Vim.mapCommand('gd', 'action', 'ttFollow', {}, { context: 'normal' });
   // K, like Doom's lookup: preview the link under the cursor
@@ -50,7 +50,7 @@ export function setupVim() {
   Vim.defineAction('ttReturn', (cm: CodeMirror) => {
     const v = view(cm);
     const l = linkAt(v);
-    if (l) return follow(l.target);
+    if (l) return follow(l.target, l.heading);
     if (toggleCheckbox(v)) return;
     const sel = v.moveVertically(v.state.selection.main, true);
     const line = v.state.doc.lineAt(sel.head);

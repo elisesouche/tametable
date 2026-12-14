@@ -10,6 +10,7 @@ export default defineConfig({
     proxy: {
       '/api': api,
       '/files': api,
+      '/books': api,
       '/ws': { target: api, ws: true },
     },
   },

@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { installKeys, showIssues, switchVault } from '../lib/commands';
-  import { SIDES, store, TABS, type Panel } from '../lib/store.svelte';
+  import { SIDES, store, type Panel } from '../lib/store.svelte';
   import Editor from './Editor.svelte';
   import Graph from './Graph.svelte';
   import Info from './Info.svelte';
+  import Library from './Library.svelte';
   import Map from './Map.svelte';
   import Palette from './Palette.svelte';
   import RecordGraph from './RecordGraph.svelte';
@@ -70,7 +71,7 @@
   <main bind:this={main} style:grid-template-columns={cols}>
     <section class="left" class:hidden={!L.left}>
       <nav class="tabs">
-        {#each TABS as t (t.id)}
+        {#each store.tabs as t (t.id)}
           <button class:active={L.tab === t.id} onclick={() => store.focus(t.id)}>{t.label}</button>
         {/each}
       </nav>
@@ -78,6 +79,9 @@
       <div class="panel" class:focused={f('scenes')} class:hidden={L.tab !== 'scenes'}><Graph /></div>
       <div class="panel" class:focused={f('graph')} class:hidden={L.tab !== 'graph'}><RecordGraph /></div>
       <div class="panel" class:focused={f('map')} class:hidden={L.tab !== 'map'}><Map /></div>
+      {#if store.library}
+        <div class="panel" class:focused={f('library')} class:hidden={L.tab !== 'library'}><Library /></div>
+      {/if}
     </section>
     {#if L.left}
       <!-- svelte-ignore a11y_no_static_element_interactions -->

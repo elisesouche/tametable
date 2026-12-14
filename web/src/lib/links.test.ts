@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { excerpt, plainText, joinPath, linkLabel, nextTarget, parseLinks, refId, relpath, resolve } from './links';
+import {
+  bookTarget,
+  citation,
+  excerpt,
+  joinPath,
+  linkLabel,
+  locLabel,
+  markRanges,
+  nextTarget,
+  parseLinks,
+  plainText,
+  refId,
+  relpath,
+  resolve,
+} from './links';
 import type { Summary } from './types';
 
 const rec = (id: string, title: string, aliases: string[] = []): Summary => ({
@@ -88,5 +102,31 @@ describe('plainText', () => {
     expect(plainText('Voir [[fanilou]], [[fanilou|lui]], ![[x.png]] **gras** [site](http://a)', recs)).toBe(
       'Voir Damien Fanilou, lui,  gras site',
     );
+  });
+});
+
+describe('book citations', () => {
+  const books = new Map([['quintessence', { title: 'Quintessence', page_offset: 2 }]]);
+  it('recognizes book targets', () => {
+    expect(bookTarget('book:quintessence')).toBe('quintessence');
+    expect(bookTarget('quintessence')).toBeNull();
+    const [l] = parseLinks('voir [[book:quintessence#42]]');
+    expect(l.target).toBe('book:quintessence');
+    expect(l.heading).toBe('42');
+  });
+  it('labels them with the printed page', () => {
+    const [l] = parseLinks('[[book:quintessence#42]]');
+    expect(linkLabel(l, records, books)).toBe('Quintessence p. 40');
+    expect(linkLabel({ ...l, heading: 'effet-rk' }, records, books)).toBe('Quintessence § effet-rk');
+    expect(linkLabel({ target: 'book:nope', heading: '3', alias: null }, records, books)).toBe('nope p. 3');
+    expect(linkLabel({ ...l, alias: 'la règle' }, records, books)).toBe('la règle');
+    expect(plainText('cf. [[book:quintessence#42]]', records, books)).toBe('cf. Quintessence p. 40');
+    // a book citation never resolves to a record
+    expect(resolve('book:quintessence', records)).toBeUndefined();
+  });
+  it('builds citations and marks snippets', () => {
+    expect(citation('codex-feu', '12')).toBe('[[book:codex-feu#12]]');
+    expect(markRanges('a <b> élément c', [[6, 13]])).toBe('a &lt;b&gt; <mark>élément</mark> c');
+    expect(locLabel('7')).toBe('p. 7');
   });
 });

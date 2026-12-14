@@ -7,7 +7,11 @@ requirements and the usage docs. The approved plan is in
 `~/.claude/plans/plan-this-project-zesty-flask-of-c6d05869-9e5f-46f4-866f-3444f8d72224.md`.
 
 **Status (2026-12-14):** milestone 1 is done and verified (core, server, UI), plus QoL work since (outline editing, desktop app,
-recent records, link previews, unlinked mentions). Work lands on `master`; the user decides when to commit and push.
+recent records, link previews, unlinked mentions). The books and LLM work (plan
+`~/.claude/plans/time-to-tackle-llm-lively-hickey-of-68029886-6a67-4589-a94e-63d3176300cd.md`) is built and verified:
+library (extract, index, search), rules UI, MCP server, chat launcher, `library enrich`. Enrich has only run against a fake
+`claude`: the first real run waits for the user's OK on the `--dry-run` numbers.
+Work lands on `master`; the user decides when to commit and push.
 Next under discussion: a session journal (`SPC n j`) and a campaign status (e.g. Nephilim's effet RK).
 
 ## Product decisions (made with the user; don't reopen them)
@@ -28,19 +32,16 @@ Next under discussion: a session journal (`SPC n j`) and a campaign status (e.g.
   shows the target's title and reveals the raw link only when the cursor is
   on it.
 - **Campaign content is French. The UI strings are English.**
+- **LLM.** The chat is Claude Code in an external terminal, read-only (no Edit/Write/Bash), fed by our MCP server. Index-time LLM work (`library enrich`) goes through `claude -p` with the user's login (no API key) and writes reviewable files only. The LLM never writes campaign content; filler goes to drafts.
 
 ## Roadmap (from the plan)
 
-- **M2, rules browser.** Index the extracted rulebook text with tantivy,
-  serve the PDFs with pdf.js at the right page, add synthesized `rule`
-  records citing `book#page`, and show results in the finder (`SPC s r`).
-  - The text lives in `~/documents/ttrpg/Nephilim/textes/**/*.txt`.
-  - The PDFs live in `bouquins (arthur)/` and `bouquins (louwen)/`.
-  - `plerome/canon.md` maps PDF file names to their real titles.
-- **M3, LLM.** A `tametable mcp` subcommand (the `rmcp` crate) exposing
-  search, get_record, backlinks, scene_graph, rules_search and create_draft.
-  Plus generating filler NPCs into drafts, never into canon. The user writes
-  the real content themselves.
+- **M2, books: done** (see "The library" below). Still open: synthesized `rule`
+  records citing `book#page`.
+- **M3, LLM: use case 1 (chat) done** (`tametable mcp`, `SPC o c`). Use case 2,
+  generating filler (NPCs…) into drafts, never into canon, is next: a
+  `create_draft` tool or a CLI. The user writes the real content themselves.
+- **Embeddings / hybrid search** over the books: deferred (BM25 only for now).
 - **Emacs bonus.** `emacs/tametable.el`: a consult finder, `gd` on links,
   and a follow mode over the WebSocket `focus` messages.
 - **M4.** Custom image maps for fictional worlds, 3D place views, a
@@ -49,7 +50,8 @@ Next under discussion: a session journal (`SPC n j`) and a campaign status (e.g.
 ## Repository map
 
 ```
-flake.nix / .envrc        Nix dev shell: cargo, rustc, node 22, pnpm, pandoc
+flake.nix / .envrc        Nix dev shell: cargo, rustc, node 22, pnpm, pandoc,
+                          poppler-utils (pdftotext, pdftoppm, pdftohtml)
 crates/tametable-core     vault model; no async, no HTTP
   src/config.rs           Config, KindDef (kinds, dirs, ref keys), defaults
   src/markdown.rs         text-level: frontmatter split, wikilinks, headings,
@@ -57,8 +59,19 @@ crates/tametable-core     vault model; no async, no HTTP
   src/vault.rs            Vault: scan, Record, Issue, resolve, backlinks,
                           scene_graph, create/write/set_field/rename/move/delete/attach
   tests/vault.rs + tests/fixtures/vault/   integration tests on a fixture vault
-crates/tametable-server   axum router, WebSocket, file watcher (lib, no main)
-crates/tametable-cli      the `tametable` binary: init | serve | check | rename
+  src/settings.rs         ~/.config/tametable/settings.toml ([chat], [llm])
+crates/tametable-library  the books: manifest.rs (library.toml), units.rs (adapters:
+                          pdf/images/text/command → units; render), clean.rs,
+                          assess.rs (quality gate), data.rs (LLM output files,
+                          state.json), index.rs (tantivy, French analyzer),
+                          enrich.rs (claude -p stages), lib.rs (Library: build, search,
+                          read, entity); tests/ use text sources and a fake claude
+crates/tametable-mcp      MCP server over stdio (rmcp): `Tools` (plain fns, tested)
+                          + the rmcp wrapper; read-only
+crates/tametable-server   axum router, WebSocket, file watcher (lib, no main);
+                          library.rs (book API, lazy Library slot), chat.rs (/api/chat)
+crates/tametable-cli      the `tametable` binary: init | serve | check | rename |
+                          geocode | mcp | library {init,index,check,search,enrich}
 web/                      Svelte 5 + TS + Vite 8
   src/lib/store.svelte.ts global state (runes): records, graph, places,
                           current record, history, panels, palette, WebSocket
@@ -71,9 +84,12 @@ web/                      Svelte 5 + TS + Vite 8
                           outline motions and keys), theme.ts
   src/components/         App (layout), Editor, RecordHeader, Info (backlinks),
                           Tree, Graph (scene DAG), RecordGraph (record graph,
-                          also the local graph), Map, Palette, WhichKey
+                          also the local graph), Map, Palette, WhichKey,
+                          Library (books tab), BookPdf (pdf.js reader), BookText
+  src/lib/library.ts      book finders: search, glossary, open a book, citations
   e2e/smoke.mjs           Playwright browser smoke test (see Testing)
   e2e/outline.mjs         Playwright test of the outline keys (on a fresh vault)
+  e2e/library.mjs         Playwright test of the Library tab, reader and citations
 ```
 
 ## Environment and commands
@@ -97,7 +113,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Serve:** `cargo run -p tametable-cli -- serve [vault] [--port 7700]`.
   - It binds **127.0.0.1 only**.
   - It serves `web/dist`, located through a compile-time path to the repo.
-  - For UI work, run `pnpm --dir web dev`; Vite proxies `/api`, `/files` and `/ws` to :7700.
+  - For UI work, run `pnpm --dir web dev`; Vite proxies `/api`, `/files`, `/books` and `/ws` to :7700. A new server path needs a proxy entry in `web/vite.config.ts` too (without `/books`, pdf.js said "Invalid PDF structure": it got Vite's index.html).
 - **Flake gotcha:** a new file in the repo is invisible to `nix develop`
   until git tracks it. Run `git add -N <file>` (this bit `flake.nix` itself).
 - **pnpm gotcha:** `web/pnpm-workspace.yaml` exists only because pnpm 12's
@@ -131,7 +147,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Reloads.** Every mutation, and every watcher event, triggers a full `Vault::reload()`. That's fine at this scale (about 50 records). Optimize only if a vault gets large. A broken `config.toml` keeps the last good config and reports `Issue::ConfigError`.
 - **API.**
   - Ids contain `/`, so the API takes ids as **query parameters** (`/api/record?id=police/audition`), not path segments.
-  - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=|mentions?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach,link-mention}`; `GET /files/*` (raw vault files); `GET /ws`.
+  - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=|mentions?id=`; `GET /api/library` (+ `/toc?book=`, `/search?q=&book=&kind=&doctype=`, `/units?book=&loc=&count=`, `/entity?name=`), `GET /books/*`, `POST /api/chat`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach,link-mention}`; `GET /files/*` (raw vault files); `GET /ws`.
 - **WebSocket.**
   - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field, link-mention) broadcast their own diff (`announce`; handlers wrap the write in `mutate()`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
   - Clients may send `{"type":"focus","id"}`, which is re-broadcast. It is meant for an Emacs follow mode. The UI sends it but doesn't act on incoming ones yet.
@@ -141,7 +157,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **The store** (`store.svelte.ts`) is the single source of UI state.
   - Panels register `store.focusers[panel]` so commands can move focus between them.
   - `store.pick(prompt, items)` and `await store.ask(prompt)` drive the palette (a fuzzy list, or a text prompt).
-- **Layout** (from the user's mockup): left pane = tabs `tree scenes graph map` (`store.layout.tab`); right = the editor over a toggleable panel, `backlinks` (Info) or `local` (RecordGraph local), `store.layout.side`. `store.focus(p)` reveals the panel. Split fractions and toggles persist in localStorage (`tametable.layout`). Hidden tabs stay mounted (`display: none`), so cytoscape/maplibre components must relayout or refit when their size goes from 0 (ResizeObserver).
+- **Layout** (from the user's mockup): left pane = tabs `tree scenes graph map library` (`store.layout.tab`; `library` only when the vault has one, `store.tabs`); right = the editor over a toggleable panel, `backlinks` (Info) or `local` (RecordGraph local), `store.layout.side`. `store.focus(p)` reveals the panel. Split fractions and toggles persist in localStorage (`tametable.layout`). Hidden tabs stay mounted (`display: none`), so cytoscape/maplibre components must relayout or refit when their size goes from 0 (ResizeObserver).
 - **Keys.**
   - `installKeys()` handles `SPC` outside the editor. Inside CodeMirror, `vimsetup.ts` maps `<Space>` to the same `startLeader()`.
   - Commands live in one list in `commands.ts`, and which-key derives from it. Add commands there.
@@ -175,6 +191,22 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - Graph effects must track only the graph data and call `untrack(render)`: `render()` reads `store.current`, and re-rendering on navigation relaid the scene DAG out on every click (it jumped to a corner). Both graphs also skip relayout when their elements are unchanged (autosaves refresh the store).
 - **TypeScript is pinned to ^6.** v7 is the Go port, and svelte-check doesn't support it yet.
 
+## The library (books) and the LLM
+
+- **Manifest per game, shared by vaults:** `library.toml` (Nephilim's: `~/documents/ttrpg/Nephilim/library.toml`, 46 books; excluded duplicates listed in its header). A vault points at it with `library = "../library.toml"` in its config (`Config::library_path`; `~/` expands). Paths in the manifest are relative to it. Ids are stable: they are in citations.
+- **Units:** `{loc, text, method: extracted|llm|user, flag}`. `loc` is the PDF page number (pdftotext split on `\f`) or a heading slug (text sources). Formats: `pdf`, `images` (a folder of scans), `text`, `command` (JSON lines). `strip` regexps drop watermark/slug lines.
+- **Quality gate** (`assess.rs`): `empty garbled fragmented sparse`. Book-level `reclassify`: ≥ 50% empty pages means a scan (empty pages stay `empty`, to repair); else they are art or title pages (`sparse`, not repaired). Nephilim: 4,798 pages, 43 to repair (the kits, synarques-annexes, initiative aides…). `effet RK.pdf` is one page of real text, not a scan.
+- **Where things live.**
+  - Regenerable: `$XDG_CACHE_HOME/tametable/library/<hash of the canonical manifest path>/` (`units/<book>.json` keyed by a source fingerprint of manifest-relative paths, size, mtime, strip; `index/` + `index/books.json`). Bump `EXTRACT_VERSION` / `INDEX_VERSION` when their output changes.
+  - LLM output, next to the manifest: `library/<book>/repaired/p0042.md`, `sections.json` (TOC), `sections/NNN-slug.md` (+ `.entities.json` sidecars), `entities.json`, `state.json` (hashes of what a stage wrote: a file whose hash differs was edited by the GM and is never overwritten; an edited repair counts as `user`).
+  - Builds are incremental per book; if re-extraction fails (no pdftotext), the last extraction is kept.
+- **Citations** `[[book:<id>#<loc>]]` are not record links: no backlinks, no graph edges, no BrokenLink (`Record::targets()` skips them, `book_links()` lists them; TS `bookTarget`). A bad book or loc is `Issue::BadBookRef`, added by the server (it has the library), not by `Vault`.
+- **Server:** the `LibrarySlot` opens the library lazily and reopens it when the manifest path or mtime changes; a background `build` runs at start and on vault switch. `/books/<id>` serves only manifest sources (Range, for pdf.js); `/books/<id>/<loc>` an image unit.
+- **Enrich** (`enrich.rs`, `tametable library enrich`): `claude -p --output-format json --json-schema … --no-session-persistence --strict-mcp-config --tools ""` (repair: `--tools Read` on a rendered page in a scratch dir), prompt on stdin, `structured_output` read back. Stages: repair (sonnet), toc (PDF outline via `pdftohtml -xml` when present: 28 of 46 books; else haiku), sections (haiku; `plan_sections` cuts along the TOC, ≤ 15 pages). Pool of `jobs` workers, `--budget-usd` on the reported cost, `--dry-run`. Never run it for real without the user's OK on the dry-run numbers (last: 874 calls, ~3.6M tokens in, mostly sections). `--bare` needs an API key: don't use it.
+- **From the UI:** the Library tab's footer keys (`i` index, `I` re-extract, `e` enrich menu with a dry-run estimate, `x` stop) drive `POST /api/library/index {force?}`, `POST /api/library/enrich {book?, stage?, dry_run?, force?, budget_usd?}` (a dry run answers `{report, log}` at once; a run is a background job) and `GET /api/library/job` (polled each second while running) / `POST /api/library/job/cancel` (an `Arc<AtomicBool>` in `enrich::Options`: running calls finish, none start). One task at a time, the start-up build included (409). These POSTs share the chat's guard (`chat::same_machine`). The user wants such actions as panel keys listed in a footer (like the scene graph), not global commands.
+- **MCP** (`tametable mcp <vault>`, also `tametable-desktop mcp <vault>`): `vault_overview find_records get_record scene_graph list_books book_toc search_books read_book lookup_entity`; read-only; the vault is reloaded on each call.
+- **Chat** (`POST /api/chat {id?, question?, continue?}`, `SPC o c` / `SPC o C`): opens the terminal from settings (`[chat] terminal`, else `$TERMINAL`, else kitty/ghostty/foot/alacritty/wezterm/xterm) running `claude --mcp-config <current_exe mcp vault> --strict-mcp-config --tools Read,Grep,Glob --allowedTools mcp__tametable,Read,Grep,Glob --append-system-prompt <.tametable/assistant.md + built-in> [--continue] --name <title> [question]`. Variadic flags get one comma-joined value and `--name` comes last, so the question is not swallowed. Guarded: JSON only (415) and a loopback `Origin` (403). `Vault::init` writes a default `assistant.md`; the Plérôme one is seeded from `~/documents/ttrpg/Nephilim/CLAUDE.md`.
+
 ## The Plérôme vault
 
 The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was written by hand (by Claude) from the Org sources in `~/documents/ttrpg/Nephilim/plerome` (not a git repo; never write to it).
@@ -187,6 +219,9 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 ## Testing
 
 - **Rust:** unit tests in `markdown.rs` and `config.rs`, plus integration tests in `crates/tametable-core/tests/vault.rs`. The fixture vault deliberately includes a broken link, a stray file and bad frontmatter, so issue detection gets exercised.
+- **Library and MCP:** `crates/tametable-library/tests/` (text sources; `enrich.rs` runs the three stages against a fake `claude` script on a fake scan), `crates/tametable-mcp/tests/tools.rs` (the fixture vault + a text library), server tests for the library routes and the chat guard.
+- **Library browser test:** `web/e2e/library.mjs` (13 checks: tab, PDF + text layer, `J`, `t`, `SPC s r` to the right page, citation conceal/follow/save, no console errors). Needs an indexed library; usage in its header.
+- **Library actions browser test:** `web/e2e/library-actions.mjs` (10 checks: footer keys, index, enrich menu, estimate, run, files written, glossary, hide log). Run it with a fake `claude` in `[llm] command` (`XDG_CONFIG_HOME`) and a throwaway library: it writes `library/` next to the manifest. Usage in its header.
 - **Web unit tests:** `web/src/lib/{links,orderless,outline}.test.ts` (vitest).
 - **Outline browser test:** `web/e2e/outline.mjs` (32 checks: motions, folding, structure edits, leader commands, folds kept per record). It writes `notes/plan.md`; run it on a vault made with `tametable init` (usage in its header).
 - **Browser smoke test:** `web/e2e/smoke.mjs`.
@@ -198,13 +233,13 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 
 ## Known gaps / TODO
 
-- **Search:** no full-text search yet. `SPC s s` is not bound; it is planned with tantivy in M2.
+- **Search:** the books have full-text search (`SPC s r`); the records don't yet (`SPC s s` is not bound; tantivy is already a dependency).
 - **Focus messages:** incoming `focus` WebSocket messages are ignored by the UI.
 - **Place mini-map:** the planned mini-map in the place header was replaced by the main map flying to the place. The pin of the current place is draggable.
 - **Geocoding** goes through OpenStreetMap Nominatim, the only outbound call besides map tiles. It sends the query text only, runs when the user asks (`SPC m a` search, `SPC m g` from the `address` field, or `tametable geocode <vault> [--force] [--dry-run]`), at most 1 request per second, with an in-memory cache. The code is `crates/tametable-server/src/geocode.rs`; `GET /api/geocode?q=` serves the UI.
 - **Move and rename limits:** moving sub-notes between parents, and renaming `campaign`, are not supported (they are rejected).
 - **Graph labels** get small on wide DAGs. `f` in the graph panel refits.
-- **Security:** no auth. The server relies on binding to localhost; keep it that way.
+- **Security:** no auth. The server relies on binding to localhost; keep it that way. `/api/chat` spawns programs: keep its JSON + loopback-Origin guard.
 
 ## Working with this user
 

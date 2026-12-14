@@ -39,6 +39,11 @@ pub struct FieldDef {
 pub struct Config {
     #[serde(default = "default_game")]
     pub game: String,
+    /// Path of the game's library manifest (`library.toml`), relative to
+    /// the vault root; `~/` is expanded. Books are shared by every vault
+    /// of a game, so they are declared outside the vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<String>,
     #[serde(default = "default_kinds", rename = "kind")]
     pub kinds: Vec<KindDef>,
 }
@@ -85,6 +90,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             game: default_game(),
+            library: None,
             kinds: default_kinds(),
         }
     }
@@ -111,6 +117,19 @@ impl Config {
 
     pub fn kind(&self, name: &str) -> Option<&KindDef> {
         self.kinds.iter().find(|k| k.name == name)
+    }
+
+    /// The library manifest this vault points at, if any.
+    pub fn library_path(&self, root: &Path) -> Option<PathBuf> {
+        let p = self.library.as_deref()?.trim();
+        if p.is_empty() {
+            return None;
+        }
+        let path = match p.strip_prefix("~/") {
+            Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+            None => root.join(p),
+        };
+        Some(path)
     }
 
     /// Every frontmatter key that may hold record ids, across all kinds.

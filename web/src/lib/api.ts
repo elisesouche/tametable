@@ -1,4 +1,21 @@
-import type { Config, FullRecord, Issue, LinkEdge, Mention, PlaceFeature, SceneGraph, Summary } from './types';
+import type {
+  Config,
+  EnrichReport,
+  EntityHit,
+  FullRecord,
+  Hit,
+  Issue,
+  LibraryInfo,
+  LibraryJob,
+  LinkEdge,
+  Mention,
+  PlaceFeature,
+  SceneGraph,
+  Section,
+  Summary,
+  TocEntry,
+  Unit,
+} from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -55,6 +72,28 @@ export const api = {
     call<{ current: string; recent: { path: string; name: string; valid: boolean }[] }>('GET', '/api/vaults'),
   openVault: (path: string, create = false) =>
     call<{ path: string }>('POST', '/api/vault/open', { path, create }),
+  chat: (args: { id?: string; question?: string; continue?: boolean }) =>
+    call<{ ok: true; terminal: string }>('POST', '/api/chat', args),
+  library: () => call<{ library: LibraryInfo | null; error?: string }>('GET', '/api/library'),
+  libraryJob: () => call<{ job: LibraryJob | null }>('GET', '/api/library/job'),
+  cancelLibraryJob: () => call<{ ok: true }>('POST', '/api/library/job/cancel', {}),
+  reindex: (force = false) => call<{ ok: true }>('POST', '/api/library/index', { force }),
+  enrich: (args: { book?: string; stage?: string; dry_run?: boolean; force?: boolean; budget_usd?: number }) =>
+    call<{ ok: true } & { report?: EnrichReport; log?: string[] }>('POST', '/api/library/enrich', args),
+  toc: (book: string) =>
+    call<{ toc: TocEntry[]; sections: Section[] }>('GET', `/api/library/toc?book=${encodeURIComponent(book)}`),
+  searchBooks: (query: string, f: { book?: string; kind?: string; doctype?: string; limit?: number } = {}) => {
+    const p = new URLSearchParams({ q: query });
+    for (const [k, v] of Object.entries(f)) if (v != null && v !== '') p.set(k, String(v));
+    return call<Hit[]>('GET', `/api/library/search?${p}`);
+  },
+  units: (book: string, loc?: string, count = 1) => {
+    const p = new URLSearchParams({ book, count: String(count) });
+    if (loc) p.set('loc', loc);
+    return call<Unit[]>('GET', `/api/library/units?${p}`);
+  },
+  entities: (name?: string) =>
+    call<EntityHit[]>('GET', `/api/library/entity${name ? `?name=${encodeURIComponent(name)}` : ''}`),
   geocode: (q: string) =>
     call<{ results: { label: string; lat: number; lon: number; kind: string }[] }>(
       'GET',
@@ -65,4 +104,9 @@ export const api = {
 /** URL of a vault file. */
 export function fileUrl(vaultPath: string): string {
   return '/files/' + vaultPath.split('/').map(encodeURIComponent).join('/');
+}
+
+/** URL of a library book's PDF. */
+export function bookUrl(id: string): string {
+  return '/books/' + encodeURIComponent(id);
 }

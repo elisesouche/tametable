@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tametable-core", "crates/tametable-server", "crates/tametable-cli"]
+members = ["crates/tametable-core", "crates/tametable-library", "crates/tametable-mcp", "crates/tametable-server", "crates/tametable-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,8 @@ license = "MIT"
 [workspace.dependencies]
 tametable-core = { path = "crates/tametable-core" }
 tametable-server = { path = "crates/tametable-server" }
+tametable-library = { path = "crates/tametable-library" }
+tametable-mcp = { path = "crates/tametable-mcp" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

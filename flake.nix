@@ -20,7 +20,7 @@
           packages = with pkgs; [
             cargo rustc rustfmt clippy rust-analyzer
             nodejs_22 pnpm
-            pandoc
+            pandoc poppler-utils
             just pkg-config wrapGAppsHook3 xdg-utils
           ] ++ desktopLibs;
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";

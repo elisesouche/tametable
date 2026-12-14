@@ -13,6 +13,7 @@
   --accent: #0031a9;      /* blue (accent-0) */
   --accent-dim: #3548cf;  /* blue-warmer */
   --link: #3548cf;        /* fg-link */
+  --cite: #8f0075;        /* magenta: citations of books */
   --h1: #000000;          /* fg-heading-1 */
   --h2: #624416;          /* fg-heading-2 (yellow-faint) */
   --h3: #193668;          /* fg-heading-3 (fg-alt) */
@@ -40,6 +41,8 @@ kbd { font-family: var(--font-mono); color: var(--fg-dim); }
 .cm-wl-embed::before { content: '↳ '; }
 .cm-wl-broken, .cm-wl-raw.cm-wl-broken { color: var(--error); border-bottom-color: var(--error); }
 .cm-wl-raw { color: var(--link); }
+.cm-wl-book { color: var(--cite); border-bottom-color: var(--cite); }
+.cm-wl-book::before { content: "§ "; opacity: .6; }
 .cm-frontmatter { color: var(--muted); font-family: var(--font-mono); font-size: .85em; background: var(--bg-alt); }
 /* the closing --- makes the parser read the YAML as a setext heading: drop that styling (links keep theirs) */
 .cm-frontmatter span:not([class*="cm-wl"]) { color: inherit !important; font-weight: inherit !important; font-size: inherit !important; }

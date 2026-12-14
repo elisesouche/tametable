@@ -1,6 +1,8 @@
 //! HTTP + WebSocket server over a vault. Binds to localhost only.
 
+mod chat;
 pub mod geocode;
+pub mod library;
 
 use axum::{
     Json, Router,
@@ -29,6 +31,8 @@ pub struct AppState {
     pub vault: Arc<RwLock<Vault>>,
     pub events: broadcast::Sender<String>,
     pub recents: Arc<std::sync::Mutex<Recents>>,
+    /// The vault's library (books), opened lazily.
+    pub library: Arc<std::sync::Mutex<library::LibrarySlot>>,
     /// Keeps the current vault's file watcher alive; replaced on a switch.
     watcher: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
 }
@@ -278,7 +282,9 @@ async fn link_graph(State(s): State<AppState>) -> ApiResult {
 }
 
 async fn issues(State(s): State<AppState>) -> ApiResult {
-    reply(&s.vault.read().await.issues)
+    let mut all = s.vault.read().await.issues.clone();
+    all.extend(library::book_ref_issues(&s).await);
+    reply(&all)
 }
 
 /// Records with `geo: [lat, lon]` (places, and any other kind given a
@@ -377,11 +383,22 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/geocode", get(geocode_search))
         .route("/issues", get(issues))
         .route("/vaults", get(list_vaults))
-        .route("/vault/open", post(open_vault));
+        .route("/vault/open", post(open_vault))
+        .route("/library", get(library::overview))
+        .route("/library/toc", get(library::toc))
+        .route("/library/search", get(library::search))
+        .route("/library/units", get(library::units))
+        .route("/library/entity", get(library::entity))
+        .route("/library/job", get(library::job))
+        .route("/library/job/cancel", post(library::cancel_job))
+        .route("/library/index", post(library::start_index))
+        .route("/library/enrich", post(library::start_enrich))
+        .route("/chat", post(chat::chat));
     let mut app = Router::new()
         .nest("/api", api)
         .route("/ws", get(ws))
         .route("/files/{*path}", get(files))
+        .route("/books/{*path}", get(library::file))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_vault,
@@ -411,7 +428,9 @@ async fn require_vault(
     let open = matches!(
         path,
         "/ws" | "/api/vaults" | "/api/vault/open" | "/api/geocode"
-    ) || !(path.starts_with("/api/") || path.starts_with("/files/"));
+    ) || !(path.starts_with("/api/")
+        || path.starts_with("/files/")
+        || path.starts_with("/books/"));
     if open || !s.vault.read().await.is_placeholder() {
         return next.run(req).await;
     }
@@ -618,6 +637,7 @@ async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiRe
     *s.watcher.lock().unwrap() = Some(watcher);
     s.recents.lock().unwrap().touch(&root);
     let _ = s.events.send(json!({"type": "vault"}).to_string());
+    library::spawn_build(s.clone());
     reply(json!({ "path": root }))
 }
 
@@ -644,12 +664,14 @@ pub async fn serve_on(
         vault: Arc::new(RwLock::new(vault)),
         events,
         recents: Arc::new(std::sync::Mutex::new(recents)),
+        library: Default::default(),
         watcher: Arc::new(std::sync::Mutex::new(None)),
     };
     if let Some(root) = root {
         let watcher = spawn_watcher(state.clone(), root)?;
         *state.watcher.lock().unwrap() = Some(watcher);
     }
+    library::spawn_build(state.clone());
     let app = router(state, opts.web_dir);
     println!("Tametable on http://{}", listener.local_addr()?);
     axum::serve(listener, app).await?;
@@ -668,6 +690,7 @@ mod tests {
             vault: Arc::new(RwLock::new(vault)),
             events: broadcast::channel(8).0,
             recents: Arc::new(std::sync::Mutex::new(Recents::load(None))),
+            library: Default::default(),
             watcher: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -710,5 +733,105 @@ mod tests {
         let app = router(state(Vault::open(&dir).unwrap()), None);
         assert_eq!(status(&app, "GET", "/api/records").await, StatusCode::OK);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
+        use http_body_util::BodyExt;
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Launching a chat spawns programs: only JSON, only from a loopback page.
+    #[tokio::test]
+    async fn chat_is_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        Vault::init(&vault, &Config::default()).unwrap();
+        let app = router(state(Vault::open(&vault).unwrap()), None);
+        let post = |origin: &str, ctype: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/chat")
+                .header("origin", origin)
+                .header("content-type", ctype)
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+        let st = |r: Request<Body>| {
+            let app = app.clone();
+            async move { app.oneshot(r).await.unwrap().status() }
+        };
+        assert_eq!(
+            st(post("https://evil.com", "application/json")).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            st(post("http://127.0.0.1:7700", "text/plain")).await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+    }
+
+    #[tokio::test]
+    async fn library_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        Vault::init(&vault, &Config::default()).unwrap();
+
+        // No library: the overview says so, books are not found.
+        let app = router(state(Vault::open(&vault).unwrap()), None);
+        let (st, v) = get_json(&app, "/api/library").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(v["library"].is_null());
+        assert_eq!(status(&app, "GET", "/books/x").await, StatusCode::NOT_FOUND);
+
+        // A library with one text book, and a record citing it.
+        std::fs::write(dir.path().join("notes.md"), "# Effet RK\nLa Traque.\n").unwrap();
+        std::fs::write(
+            dir.path().join("library.toml"),
+            "[[book]]\nid = \"notes\"\ntitle = \"Notes\"\npath = \"notes.md\"\n",
+        )
+        .unwrap();
+        let cfg = Config::path(&vault);
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        std::fs::write(&cfg, format!("library = \"../library.toml\"\n{text}")).unwrap();
+        std::fs::write(
+            vault.join("notes/cite.md"),
+            "---\ntitle: Cite\n---\n[[book:notes#effet-rk]] [[book:nope#3]]\n",
+        )
+        .unwrap();
+        let app = router(state(Vault::open(&vault).unwrap()), None);
+        let (_, v) = get_json(&app, "/api/library").await;
+        assert_eq!(v["library"]["books"][0]["id"], "notes");
+        assert_eq!(v["library"]["indexed"], false);
+        // Only manifest PDFs are served: not a text book, not a path.
+        assert_eq!(
+            status(&app, "GET", "/books/notes").await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(&app, "GET", "/books/..%2Flibrary.toml").await,
+            StatusCode::NOT_FOUND
+        );
+        let (_, issues) = get_json(&app, "/api/issues").await;
+        let bad: Vec<&Value> = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["type"] == "bad-book-ref")
+            .collect();
+        assert!(
+            bad.iter()
+                .any(|i| i["from"] == "cite" && i["target"] == "book:nope#3"),
+            "{issues}"
+        );
+        // Not indexed yet: search says so instead of failing silently.
+        let (st, _) = get_json(&app, "/api/library/search?q=traque").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 }

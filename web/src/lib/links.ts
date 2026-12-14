@@ -93,7 +93,12 @@ export function nextTarget(entry: unknown): string | null {
 }
 
 /** Display text of a link: alias, else the target's title, else the raw target. */
-export function linkLabel(l: Pick<ParsedLink, 'target' | 'alias' | 'heading'>, records: Map<string, Summary>): string {
+export function linkLabel(
+  l: Pick<ParsedLink, 'target' | 'alias' | 'heading'>,
+  records: Map<string, Summary>,
+  books: Map<string, { title: string; page_offset: number }> = new Map(),
+): string {
+  if (bookTarget(l.target) !== null) return bookLinkLabel(l, books);
   if (l.alias) return l.alias;
   const r = resolve(l.target, records);
   const base = r ? r.title : l.target;
@@ -164,11 +169,15 @@ export function excerpt(text: string, heading: string | null = null, maxLines = 
 }
 
 /** A line of Markdown as plain text: links shown by their label, images and bold markers dropped. */
-export function plainText(line: string, records: Map<string, Summary>): string {
+export function plainText(
+  line: string,
+  records: Map<string, Summary>,
+  books: Map<string, { title: string; page_offset: number }> = new Map(),
+): string {
   let out = '';
   let at = 0;
   for (const l of parseLinks(line)) {
-    out += line.slice(at, l.from) + (l.embed ? '' : linkLabel(l, records));
+    out += line.slice(at, l.from) + (l.embed ? '' : linkLabel(l, records, books));
     at = l.to;
   }
   out += line.slice(at);
@@ -176,4 +185,49 @@ export function plainText(line: string, records: Map<string, Summary>): string {
     .replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '')
     .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/(\*\*|__)(.+?)\1/g, '$2');
+}
+
+// ------------------------------------------------------------ book citations
+
+/** Link targets with this prefix cite a library book: `[[book:<id>#<loc>]]`. Same as `markdown::BOOK_PREFIX`. */
+export const BOOK_PREFIX = 'book:';
+
+/** The book id of a `book:` link target, else null. */
+export function bookTarget(target: string): string | null {
+  return target.startsWith(BOOK_PREFIX) ? target.slice(BOOK_PREFIX.length).trim() : null;
+}
+
+/** `p. 42` for a page (the printed number, `page_offset` applied), `§ anchor` otherwise. */
+export function locLabel(loc: string, pageOffset = 0): string {
+  return /^\d+$/.test(loc) ? `p. ${Number(loc) - pageOffset}` : `§ ${loc}`;
+}
+
+/** Display text of a book citation: alias, else `Title p. 42`; unknown books keep their id. */
+export function bookLinkLabel(
+  l: Pick<ParsedLink, 'target' | 'alias' | 'heading'>,
+  books: Map<string, { title: string; page_offset: number }>,
+): string {
+  if (l.alias) return l.alias;
+  const id = bookTarget(l.target) ?? l.target;
+  const b = books.get(id);
+  const title = b?.title ?? id;
+  return l.heading ? `${title} ${locLabel(l.heading, b?.page_offset ?? 0)}` : title;
+}
+
+/** A citation to paste in a record. */
+export function citation(book: string, loc: string): string {
+  return `[[${BOOK_PREFIX}${book}#${loc}]]`;
+}
+
+/** HTML of `text` with the UTF-16 `ranges` wrapped in `<mark>`, everything escaped. */
+export function markRanges(text: string, ranges: [number, number][]): string {
+  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  let out = '';
+  let at = 0;
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    if (a < at) continue;
+    out += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>';
+    at = b;
+  }
+  return out + esc(text.slice(at));
 }

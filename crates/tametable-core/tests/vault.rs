@@ -265,3 +265,20 @@ fn unlinked_mentions_and_linking_them() {
     assert!(v.unlinked_mentions("theano").unwrap().is_empty());
     assert!(v.backlinks("theano").iter().any(|r| r.id == "rumeur"));
 }
+
+#[test]
+fn book_citations_are_not_record_links() {
+    let (_d, v) = fixture();
+    let theano = &v.records["theano"];
+    assert_eq!(
+        theano.book_links().collect::<Vec<_>>(),
+        [("quintessence", Some("42"))]
+    );
+    assert_eq!(theano.targets().count(), 0);
+    assert!(
+        !v.issues
+            .iter()
+            .any(|i| matches!(i, Issue::BrokenLink { target, .. } if target.starts_with("book:")))
+    );
+    assert!(!v.link_graph().iter().any(|e| e.from == "theano"));
+}

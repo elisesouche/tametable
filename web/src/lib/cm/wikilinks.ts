@@ -11,12 +11,14 @@ import {
 import { Prec, RangeSetBuilder, StateEffect, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { orderless } from '../orderless';
-import { linkLabel, parseLinks, resolve, type ParsedLink } from '../links';
-import type { Summary } from '../types';
+import { bookTarget, linkLabel, parseLinks, resolve, type ParsedLink } from '../links';
+import type { Book, Summary } from '../types';
 
 export interface WikilinkOptions {
   records: () => Map<string, Summary>;
-  follow: (target: string) => void;
+  /** Library books, for `[[book:…#…]]` citations. */
+  books: () => Map<string, Book>;
+  follow: (target: string, heading: string | null) => void;
 }
 
 /** Dispatch this when the record list changes, to relabel links. */
@@ -26,23 +28,33 @@ class LinkWidget extends WidgetType {
   constructor(
     readonly label: string,
     readonly target: string,
+    readonly heading: string | null,
     readonly broken: boolean,
     readonly embed: boolean,
-    readonly follow: (t: string) => void,
+    readonly book: boolean,
+    readonly follow: (t: string, h: string | null) => void,
   ) {
     super();
   }
   eq(o: LinkWidget) {
-    return o.label === this.label && o.target === this.target && o.broken === this.broken && o.embed === this.embed;
+    return (
+      o.label === this.label &&
+      o.target === this.target &&
+      o.heading === this.heading &&
+      o.broken === this.broken &&
+      o.embed === this.embed &&
+      o.book === this.book
+    );
   }
   toDOM() {
     const a = document.createElement('span');
-    a.className = 'cm-wl' + (this.broken ? ' cm-wl-broken' : '') + (this.embed ? ' cm-wl-embed' : '');
+    a.className =
+      'cm-wl' + (this.broken ? ' cm-wl-broken' : '') + (this.embed ? ' cm-wl-embed' : '') + (this.book ? ' cm-wl-book' : '');
     a.textContent = this.label;
-    if (this.broken) a.title = `No record "${this.target}"`; // else the hover preview says it
+    if (this.broken) a.title = this.book ? `No book "${this.target}" in the library` : `No record "${this.target}"`;
     a.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      this.follow(this.target);
+      this.follow(this.target, this.heading);
     });
     return a;
   }
@@ -53,17 +65,20 @@ class LinkWidget extends WidgetType {
 
 function build(view: EditorView, opts: WikilinkOptions): DecorationSet {
   const records = opts.records();
+  const books = opts.books();
   const head = view.state.selection.main.head;
   const b = new RangeSetBuilder<Decoration>();
   for (const { from, to } of view.visibleRanges) {
     for (let pos = from; pos <= to; ) {
       const line = view.state.doc.lineAt(pos);
       for (const l of parseLinks(line.text, line.from)) {
-        const broken = !resolve(l.target, records);
+        const book = bookTarget(l.target);
+        const broken = book !== null ? !books.has(book) : !resolve(l.target, records);
         if (head >= l.from && head <= l.to) {
           b.add(l.from, l.to, Decoration.mark({ class: 'cm-wl-raw' + (broken ? ' cm-wl-broken' : '') }));
         } else {
-          const w = new LinkWidget(linkLabel(l, records), l.target, broken, l.embed, opts.follow);
+          const label = linkLabel(l, records, books);
+          const w = new LinkWidget(label, l.target, l.heading, broken, l.embed, book !== null, opts.follow);
           b.add(l.from, l.to, Decoration.replace({ widget: w }));
         }
       }

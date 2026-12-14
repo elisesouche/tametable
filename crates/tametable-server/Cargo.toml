@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 tametable-core.workspace = true
+tametable-library.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

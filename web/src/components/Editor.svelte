@@ -10,7 +10,7 @@
   import { vim } from '@replit/codemirror-vim';
   import { api, ApiError } from '../lib/api';
   import { createLinkTarget } from '../lib/commands';
-  import { dirname, isImage, relpath, resolve } from '../lib/links';
+  import { bookTarget, dirname, isImage, relpath, resolve } from '../lib/links';
   import { store } from '../lib/store.svelte';
   import { refreshLinks, wikilinks } from '../lib/cm/wikilinks';
   import { linkPreview } from '../lib/cm/preview';
@@ -31,7 +31,9 @@
   /** Folded headings and items per record, restored when the record is opened again. */
   const folds = new Map<string, string[]>();
 
-  function follow(target: string) {
+  function follow(target: string, heading: string | null = null) {
+    const book = bookTarget(target);
+    if (book !== null) return store.openBook(book, heading, false);
     const r = resolve(target, store.byId);
     if (r) store.open(r.id);
     else createLinkTarget(target);
@@ -69,7 +71,7 @@
     markdown({ base: markdownLanguage }), // GFM: tables, task lists, ~~strike~~
     highlight,
     theme,
-    wikilinks({ records: () => store.byId, follow }),
+    wikilinks({ records: () => store.byId, books: () => store.books, follow }),
     linkPreview(),
     decor(() => dirname(recordPath)),
     EditorView.updateListener.of((u) => {
@@ -169,6 +171,7 @@
 
   $effect(() => {
     store.records; // relabel links when titles change
+    store.books;
     view?.dispatch({ effects: refreshLinks.of(null) });
   });
 

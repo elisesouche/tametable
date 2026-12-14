@@ -239,6 +239,15 @@ pub fn mentions(text: &str, names: &[&str]) -> Vec<Range<usize>> {
     out
 }
 
+/// Link targets with this prefix cite a library book, not a record:
+/// `[[book:<book id>#<loc>]]` (a page number, or a section anchor).
+pub const BOOK_PREFIX: &str = "book:";
+
+/// The book id of a `book:` link target.
+pub fn book_target(target: &str) -> Option<&str> {
+    target.strip_prefix(BOOK_PREFIX).map(str::trim)
+}
+
 /// Turn a frontmatter value into a record id, accepting `id` or `[[id]]`.
 pub fn ref_id(s: &str) -> Option<String> {
     let s = s.trim();

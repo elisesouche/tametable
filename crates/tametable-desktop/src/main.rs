@@ -25,6 +25,17 @@ use tauri_plugin_opener::OpenerExt;
 const PREFERRED_PORT: u16 = 7711;
 
 fn main() {
+    // `tametable-desktop mcp <vault>`: the MCP server for a chat started
+    // from the app (it runs `current_exe() mcp <vault>`), no window.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
+        let vault = std::env::args_os().nth(2).map_or_else(|| PathBuf::from("."), PathBuf::from);
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        if let Err(e) = rt.block_on(tametable_mcp::serve_stdio(&vault)) {
+            eprintln!("tametable mcp: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

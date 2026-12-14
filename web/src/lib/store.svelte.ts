@@ -1,8 +1,8 @@
 import { api } from './api';
-import type { Config, FullRecord, Issue, LinkEdge, PlaceFeature, SceneGraph, Summary } from './types';
+import type { Book, Config, FullRecord, Issue, LibraryInfo, LinkEdge, PlaceFeature, SceneGraph, Summary } from './types';
 
 /** Tabs of the left pane. */
-export type Tab = 'tree' | 'scenes' | 'graph' | 'map';
+export type Tab = 'tree' | 'scenes' | 'graph' | 'map' | 'library';
 /** Views of the panel under the editor. */
 export type Side = 'backlinks' | 'local';
 export type Panel = Tab | Side | 'editor';
@@ -12,6 +12,7 @@ export const TABS: { id: Tab; label: string }[] = [
   { id: 'scenes', label: 'Scenes' },
   { id: 'graph', label: 'Graph' },
   { id: 'map', label: 'Map' },
+  { id: 'library', label: 'Library' },
 ];
 export const SIDES: { id: Side; label: string }[] = [
   { id: 'backlinks', label: 'Backlinks' },
@@ -43,7 +44,8 @@ function loadLayout(): Layout {
 export interface PaletteItem {
   label: string;
   hint?: string;
-  detail?: string;
+  /** A second line (a search snippet), as safe HTML. */
+  detailHtml?: string;
   /** Extra text matched by the fuzzy finder (aliases, id…). */
   search?: string;
   run: () => void | Promise<void>;
@@ -51,6 +53,8 @@ export interface PaletteItem {
 
 export type PaletteRequest =
   | { mode: 'pick'; prompt: string; items: PaletteItem[] }
+  /** Items come from the server for each query, ranked there (no fuzzy filtering). */
+  | { mode: 'search'; prompt: string; initial: string; search: (query: string) => Promise<PaletteItem[]> }
   | {
       mode: 'text';
       prompt: string;
@@ -84,6 +88,11 @@ class Store {
   links = $state<LinkEdge[]>([]);
   places = $state<PlaceFeature[]>([]);
   issues = $state<Issue[]>([]);
+  /** The game's books, when the vault's config names a library. */
+  library = $state<LibraryInfo | null>(null);
+  books = $derived(new Map<string, Book>((this.library?.books ?? []).map((b) => [b.id, b])));
+  /** Asks the library reader to show a book at a locator; `n` re-triggers the same place. */
+  bookFocus = $state<{ book: string; loc: string | null; n: number } | null>(null);
 
   current = $state<string | null>(null);
   /** Parsed record of `current`, set by the editor once loaded or saved. */
@@ -153,7 +162,7 @@ class Store {
       this.recent = [];
     }
     this.config = await api.config();
-    await this.refresh();
+    await Promise.all([this.refresh(), this.loadLibrary()]);
     this.connect();
     const fromHash = hashId();
     const start = this.byId.has(fromHash) ? fromHash : this.byId.has('campaign') ? 'campaign' : this.records[0]?.id;
@@ -227,6 +236,33 @@ class Store {
     this.mapFocus = { id, n: (this.mapFocus?.n ?? 0) + 1 };
   }
 
+  /** The left pane's tabs; Library only when the vault has one. */
+  get tabs() {
+    return TABS.filter((t) => t.id !== 'library' || this.library);
+  }
+
+  async loadLibrary() {
+    try {
+      const { library, error } = await api.library();
+      this.library = library;
+      if (!library && this.layout.tab === 'library') this.layout.tab = 'tree';
+      if (error) this.notify(`Library: ${error}`);
+    } catch {
+      this.library = null;
+    }
+  }
+
+  /** Show `book` in the library tab, at `loc` (a page) if given; `focus` moves the keyboard there. */
+  openBook(book: string, loc: string | null = null, focus = true) {
+    if (!this.books.has(book)) return this.notify(`No book "${book}" in the library`);
+    this.bookFocus = { book, loc, n: (this.bookFocus?.n ?? 0) + 1 };
+    if (focus) this.focus('library');
+    else {
+      this.layout.left = true;
+      this.layout.tab = 'library';
+    }
+  }
+
   toggleLeft() {
     this.layout.left = !this.layout.left;
     if (!this.layout.left && isTab(this.focused)) this.focus('editor');
@@ -295,6 +331,10 @@ class Store {
 
   pick(prompt: string, items: PaletteItem[]) {
     this.palette = { mode: 'pick', prompt, items };
+  }
+
+  search(prompt: string, search: (query: string) => Promise<PaletteItem[]>, initial = '') {
+    this.palette = { mode: 'search', prompt, initial, search };
   }
 
   ask(prompt: string, initial = ''): Promise<string | null> {
