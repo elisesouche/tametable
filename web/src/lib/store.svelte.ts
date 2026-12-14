@@ -80,6 +80,8 @@ class Store {
   focused = $state<Panel>('editor');
   /** Left pane: everything but the editor, as tabs. Right: the editor over a toggleable panel. */
   layout = $state<Layout>(loadLayout());
+  /** The server has no vault yet (first run): only `SPC v v` is useful. */
+  noVault = $state(false);
   focusers: Partial<Record<Panel, () => void>> = {};
 
   palette = $state<PaletteRequest | null>(null);
@@ -107,6 +109,10 @@ class Store {
   }
 
   async init() {
+    if (!(await api.vaults()).current) {
+      this.noVault = true;
+      return;
+    }
     this.config = await api.config();
     await this.refresh();
     this.connect();

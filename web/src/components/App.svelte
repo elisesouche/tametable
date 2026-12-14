@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { installKeys, showIssues } from '../lib/commands';
+  import { installKeys, showIssues, switchVault } from '../lib/commands';
   import { SIDES, store, TABS, type Panel } from '../lib/store.svelte';
   import Editor from './Editor.svelte';
   import Graph from './Graph.svelte';
@@ -18,7 +18,12 @@
 
   onMount(() => {
     installKeys();
-    store.init().catch((e) => (error = `Cannot reach the Tametable server: ${e.message}`));
+    store
+      .init()
+      .then(() => {
+        if (store.noVault) return switchVault();
+      })
+      .catch((e) => (error = `Cannot reach the Tametable server: ${e.message}`));
   });
 
   $effect(() => {
@@ -53,6 +58,14 @@
 
 {#if error}
   <div class="fatal">{error}</div>
+{:else if store.noVault}
+  <div class="welcome">
+    <h1>Tametable</h1>
+    <p>No vault is open. Pick a recent one, open a folder, or create a new vault.</p>
+    <p><kbd>SPC v v</kbd> opens the vault finder again.</p>
+  </div>
+  <Palette />
+  <WhichKey />
 {:else}
   <main bind:this={main} style:grid-template-columns={cols}>
     <section class="left" class:hidden={!L.left}>
@@ -126,5 +139,8 @@
   .issues { color: var(--warn); }
   .hint { margin-left: auto; }
   .toast { position: fixed; bottom: 2.4rem; right: 1rem; background: var(--bg-alt); border: 1px solid var(--accent); padding: .4rem .8rem; border-radius: 4px; z-index: 60; font-size: .85rem; }
+  .welcome { max-width: 34rem; margin: 0 auto; padding: 14vh 1.5rem; }
+  .welcome h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
+  .welcome p { color: var(--fg-dim); line-height: 1.5; }
   .fatal { padding: 2rem; color: var(--error); }
 </style>

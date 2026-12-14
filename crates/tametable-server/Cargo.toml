@@ -17,7 +17,13 @@ notify-debouncer-full = "0.8"
 futures-util = "0.3"
 tracing = "0.1"
 ureq = "3"
+rust-embed = { version = "8", optional = true, features = ["interpolate-folder-path"] }
+mime_guess = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
 http-body-util = "0.1"
+
+[features]
+# Bake `web/dist` into the binary (the desktop app); build the UI first.
+embed-ui = ["dep:rust-embed", "dep:mime_guess"]

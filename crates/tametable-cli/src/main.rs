@@ -72,16 +72,17 @@ async fn main() -> anyhow::Result<()> {
         }
         Cmd::Serve { vault, port, web } => {
             let recents_file = Recents::default_path();
-            let vault = match vault {
-                Some(v) => v,
+            // No vault given: the last one if it is still there, else start
+            // empty and let the UI offer to open or create one (SPC v v).
+            let v = match vault {
+                Some(p) => {
+                    Some(Vault::open(&p).with_context(|| format!("opening {}", p.display()))?)
+                }
                 None => Recents::load(recents_file.clone())
                     .last()
-                    .map(PathBuf::from)
-                    .context(
-                        "no vault given and none opened before: run `tametable serve <vault>` once",
-                    )?,
+                    .filter(|p| p.join(".tametable").join("config.toml").exists())
+                    .and_then(|p| Vault::open(p).ok()),
             };
-            let v = Vault::open(&vault).with_context(|| format!("opening {}", vault.display()))?;
             let web = web.or_else(|| {
                 Some(PathBuf::from(concat!(
                     env!("CARGO_MANIFEST_DIR"),

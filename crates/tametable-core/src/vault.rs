@@ -131,6 +131,22 @@ impl Vault {
         Ok(v)
     }
 
+    /// A placeholder for "no vault open yet": no root, no records. The server
+    /// starts with it so the UI can offer to open or create a real one.
+    pub fn empty() -> Self {
+        Vault {
+            root: PathBuf::new(),
+            config: Config::default(),
+            records: BTreeMap::new(),
+            issues: vec![],
+        }
+    }
+
+    /// Whether this is the `empty()` placeholder.
+    pub fn is_placeholder(&self) -> bool {
+        self.root.as_os_str().is_empty()
+    }
+
     /// Initialize an empty vault: config file and kind folders.
     pub fn init(root: &Path, config: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(root.join(CONFIG_DIR))?;

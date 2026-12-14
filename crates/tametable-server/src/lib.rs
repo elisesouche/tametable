@@ -342,12 +342,68 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .nest("/api", api)
         .route("/ws", get(ws))
         .route("/files/{*path}", get(files))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_vault,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
     if let Some(dir) = web_dir.filter(|d| d.join("index.html").exists()) {
         let index = dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+    } else {
+        #[cfg(feature = "embed-ui")]
+        {
+            app = app.fallback(embedded::serve);
+        }
     }
     app.with_state(state)
+}
+
+/// With no vault open (`Vault::empty`), only what lets the UI open one is served:
+/// everything else is a 409 `{"no_vault": true}`. Without this, paths would
+/// resolve against the empty root, i.e. the working directory.
+async fn require_vault(
+    State(s): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let open = matches!(
+        path,
+        "/ws" | "/api/vaults" | "/api/vault/open" | "/api/geocode"
+    ) || !(path.starts_with("/api/") || path.starts_with("/files/"));
+    if open || !s.vault.read().await.is_placeholder() {
+        return next.run(req).await;
+    }
+    ApiError(
+        StatusCode::CONFLICT,
+        json!({"error": "no vault is open", "no_vault": true}),
+    )
+    .into_response()
+}
+
+/// The UI baked into the binary (`embed-ui`), with the same SPA fallback as
+/// `ServeDir`: unknown paths get `index.html`.
+#[cfg(feature = "embed-ui")]
+mod embedded {
+    use axum::{
+        http::{Uri, header},
+        response::{IntoResponse, Response},
+    };
+
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "$CARGO_MANIFEST_DIR/../../web/dist"]
+    struct Dist;
+
+    pub async fn serve(uri: Uri) -> Response {
+        let path = uri.path().trim_start_matches('/');
+        let (path, file) = match Dist::get(path) {
+            Some(f) if !path.is_empty() => (path, f),
+            _ => ("index.html", Dist::get("index.html").expect("index.html")),
+        };
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        ([(header::CONTENT_TYPE, mime.to_string())], file.data).into_response()
+    }
 }
 
 /// Snapshot of `id -> hash`, to diff the vault after a reload.
@@ -535,22 +591,94 @@ async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiRe
     Ok(Json(json!({"path": root})))
 }
 
-pub async fn serve(vault: Vault, opts: ServeOptions) -> anyhow::Result<()> {
+pub async fn serve(vault: Option<Vault>, opts: ServeOptions) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(opts.addr).await?;
+    serve_on(listener, vault, opts).await
+}
+
+/// Like `serve`, on a listener the caller already bound (`opts.addr` is
+/// ignored). The desktop app uses it to learn the port before starting.
+pub async fn serve_on(
+    listener: tokio::net::TcpListener,
+    vault: Option<Vault>,
+    opts: ServeOptions,
+) -> anyhow::Result<()> {
     let (events, _) = broadcast::channel(256);
     let mut recents = Recents::load(opts.recents_file);
-    recents.touch(&vault.root);
+    let vault = vault.unwrap_or_else(Vault::empty);
     let root = vault.root.clone();
+    if !vault.is_placeholder() {
+        recents.touch(&root);
+    }
     let state = AppState {
         vault: Arc::new(RwLock::new(vault)),
         events,
         recents: Arc::new(std::sync::Mutex::new(recents)),
         watcher: Arc::new(std::sync::Mutex::new(None)),
     };
-    let watcher = spawn_watcher(state.clone(), root)?;
-    *state.watcher.lock().unwrap() = Some(watcher);
+    if !root.as_os_str().is_empty() {
+        let watcher = spawn_watcher(state.clone(), root)?;
+        *state.watcher.lock().unwrap() = Some(watcher);
+    }
     let app = router(state, opts.web_dir);
-    let listener = tokio::net::TcpListener::bind(opts.addr).await?;
     println!("Tametable on http://{}", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn state(vault: Vault) -> AppState {
+        AppState {
+            vault: Arc::new(RwLock::new(vault)),
+            events: broadcast::channel(8).0,
+            recents: Arc::new(std::sync::Mutex::new(Recents::load(None))),
+            watcher: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    async fn status(app: &Router, method: &str, uri: &str) -> StatusCode {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    /// With no vault open, only the endpoints that open one answer; nothing
+    /// may resolve against the (empty) root, i.e. the working directory.
+    #[tokio::test]
+    async fn no_vault_only_serves_the_vault_switcher() {
+        let app = router(state(Vault::empty()), None);
+        assert_eq!(status(&app, "GET", "/api/vaults").await, StatusCode::OK);
+        for (m, uri) in [
+            ("GET", "/api/records"),
+            ("GET", "/api/config"),
+            ("POST", "/api/record?id=x"),
+            ("DELETE", "/api/record?id=x"),
+            ("GET", "/files/Cargo.toml"),
+        ] {
+            assert_eq!(
+                status(&app, m, uri).await,
+                StatusCode::CONFLICT,
+                "{m} {uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_real_vault_is_served_normally() {
+        let dir = std::env::temp_dir().join(format!("tt-novault-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Vault::init(&dir, &Config::default()).unwrap();
+        let app = router(state(Vault::open(&dir).unwrap()), None);
+        assert_eq!(status(&app, "GET", "/api/records").await, StatusCode::OK);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
