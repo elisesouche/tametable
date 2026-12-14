@@ -7,56 +7,7 @@ sessions.
 
 ### Data
 
-All the relevant data is kept in Org file in an architecture looking like this
-
-```
- .
-├──  handouts
-│   ├──  articles_jounaux.odt
-│   ├──  'Business Card Théano.png'
-│   ├──  'la plume.png'
-│   └──  'la plume mieux.png'
-├──  persos
-│   └──  theano
-│       └──  desc.org
-├──  pjs
-│   ├──  ambres
-│   │   ├──  Fiche_perso_Ambre.pdf
-│   │   └──  notes.org
-│   ├──  helder
-│   │   ├──  nephilim.pdf
-│   │   └──  notes.org
-│   ├──  iwan
-│   │   ├──  notes.org
-│   │   └──  'personage nephilim.pdf'
-│   ├──  louwen
-│   │   ├──  notes.org
-│   │   └──  science_occulte.org
-│   └──  overview.org
-├──  scenes
-│   ├──  acte1
-│   │   ├──  '1. intro'
-│   │   ├──  '2. encheres'
-│   │   ├──  '3. retour a la demeure'
-│   │   ├──  "4. cabinet d'avocats"
-│   │   ├──  '4. chez de castelcerf'
-│   │   ├──  '4. le club nazi'
-│   │   ├──  '4. police'
-│   │   ├──  '5. balizy'
-│   │   ├──  '5. la commanderie'
-│   │   ├──  '6. récupération de la plume'
-│   │   └──  timeline.org
-│   └──  acte2
-│       ├──  tombeau_djeser
-│       ├──  piste_egypte.org
-│       ├──  pistes.org
-│       ├──  plan.org
-│       └──  plan_CLAUDE.org
-├──  campagne.org
-├──  canon.md
-├──  description.md
-└──  journal.org
-```
+All the relevant data is kept in Org files.
 
 I keep most things in Org files
 - An overview of the campaign's background
@@ -100,8 +51,7 @@ places would have a map (or even a 3D view), again with links to more precise
 records such as the scene happening there.
 
 It should be designed to accomodate game agnosticity, but for now we will focus
-on Nephilim. By the way, you can find the Nephilim stuff
-[here](~/documents/ttrpg/Nephilim).
+on Nephilim.
 
 It should allow LLM integration.
 
@@ -109,11 +59,6 @@ It should allow LLM integration.
 
 I'd prefer data to be kept in text files that can easily be used without this
 app.
-
-## Building it
-
-To test it, we should import the [campaign I'm
-currently](~/documents/ttrpg/Nephilim/plerome).
 
 ## Using it
 
