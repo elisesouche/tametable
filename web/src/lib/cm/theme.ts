@@ -19,6 +19,10 @@ export const theme = EditorView.theme(
     '.cm-tooltip': { background: 'var(--bg-alt)', border: '1px solid var(--border)' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--completion)', color: 'var(--fg)' },
     '.cm-completionDetail': { color: 'var(--muted)', marginLeft: '1em', fontStyle: 'normal' },
+    // org's "..." after a folded heading or item
+    '.cm-foldPlaceholder': {
+      background: 'none', border: 'none', color: 'var(--muted)', margin: '0 0 0 .3em', padding: '0', cursor: 'pointer',
+    },
   },
   { dark: false },
 );

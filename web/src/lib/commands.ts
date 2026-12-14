@@ -1,6 +1,7 @@
 // Commands and their Doom-style leader bindings (SPC …).
 import { api, ApiError } from './api';
 import { streetViewUrl } from './links';
+import * as outline from './cm/outline';
 import { isSide, isTab, setHashId, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
 
 export interface Command {
@@ -334,6 +335,21 @@ export function commands(): Command[] {
     { keys: 'r m', label: 'Move record to kind', run: () => moveRecord() },
     { keys: 'r d', label: 'Delete record', run: () => deleteRecord() },
     { keys: 'c i', label: 'Vault issues', run: showIssues },
+    { keys: 's i', label: 'Jump to heading', run: outline.onEditor(outline.jumpToHeading, false) },
+    // org-style outline editing; the label carries the editor key (normal and insert mode)
+    { keys: 'e c', label: 'Cycle visibility: overview, contents, all (S-TAB)', run: outline.onEditor(outline.cycleGlobal) },
+    { keys: 'e a', label: 'Show all (zR)', run: outline.onEditor(outline.openAll) },
+    { keys: 'e h', label: 'Promote heading / outdent item (M-h)', run: outline.onEditor(outline.promote) },
+    { keys: 'e l', label: 'Demote heading / indent item (M-l)', run: outline.onEditor(outline.demote) },
+    { keys: 'e H', label: 'Promote subtree (M-H)', run: outline.onEditor(outline.promoteTree) },
+    { keys: 'e L', label: 'Demote subtree (M-L)', run: outline.onEditor(outline.demoteTree) },
+    { keys: 'e k', label: 'Move subtree or item up (M-k)', run: outline.onEditor(outline.moveUp) },
+    { keys: 'e j', label: 'Move subtree or item down (M-j)', run: outline.onEditor(outline.moveDown) },
+    { keys: 'e n', label: 'New heading or item below (C-RET)', run: outline.onEditor(outline.insertBelow) },
+    { keys: 'e N', label: 'New heading or item above (C-S-RET)', run: outline.onEditor(outline.insertAbove) },
+    { keys: 'e x', label: 'Toggle checkbox (RET on a task)', run: outline.onEditor(outline.addOrToggleCheckbox) },
+    { keys: 'e -', label: 'Cycle list bullet', run: outline.onEditor(outline.cycleBullet) },
+    { keys: 'e *', label: 'Toggle heading', run: outline.onEditor(outline.toggleHeading) },
     { keys: 'w h', label: 'Focus left pane', run: () => windowMove('h') },
     { keys: 'w l', label: 'Focus editor', run: () => windowMove('l') },
     { keys: 'w j', label: 'Focus panel under the editor', run: () => windowMove('j') },
@@ -380,7 +396,7 @@ export function commands(): Command[] {
 }
 
 export const PREFIXES: Record<string, string> = {
-  f: 'find', n: 'new', r: 'record', c: 'check', w: 'window', t: 'toggle', o: 'open', m: 'map', v: 'vault',
+  f: 'find', n: 'new', r: 'record', c: 'check', s: 'search', e: 'outline', w: 'window', t: 'toggle', o: 'open', m: 'map', v: 'vault',
 };
 
 /** Continuations of a pending leader sequence, for the which-key popup. */

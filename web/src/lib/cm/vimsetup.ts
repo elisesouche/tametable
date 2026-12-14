@@ -4,6 +4,7 @@ import type { EditorView } from '@codemirror/view';
 import { startLeader } from '../commands';
 import { store } from '../store.svelte';
 import { linkAt } from './wikilinks';
+import { cycle, setupOutlineVim, toggleCheckbox } from './outline';
 
 let follow: (target: string) => void = () => {};
 let save: () => void = () => {};
@@ -29,7 +30,23 @@ export function setupVim() {
   Vim.defineAction('ttForward', () => store.goForward());
   Vim.mapCommand('<C-o>', 'action', 'ttBack', {}, { context: 'normal' });
   Vim.mapCommand('<C-i>', 'action', 'ttForward', {}, { context: 'normal' });
-  Vim.mapCommand('<Tab>', 'action', 'ttForward', {}, { context: 'normal' });
+  // TAB: org-cycle on a heading or list item, else forward in history (C-i)
+  Vim.defineAction('ttTab', (cm: CodeMirror) => {
+    if (!cycle(view(cm))) store.goForward();
+  });
+  Vim.mapCommand('<Tab>', 'action', 'ttTab', {}, { context: 'normal' });
+  // RET, like Doom's +org/dwim-at-point: toggle a checkbox, follow a link, else vim's RET
+  Vim.defineAction('ttReturn', (cm: CodeMirror) => {
+    const v = view(cm);
+    const l = linkAt(v);
+    if (l) return follow(l.target);
+    if (toggleCheckbox(v)) return;
+    const sel = v.moveVertically(v.state.selection.main, true);
+    const line = v.state.doc.lineAt(sel.head);
+    v.dispatch({ selection: { anchor: line.from + line.text.length - line.text.trimStart().length }, scrollIntoView: true });
+  });
+  Vim.mapCommand('<CR>', 'action', 'ttReturn', {}, { context: 'normal' });
+  setupOutlineVim(view);
   Vim.defineEx('write', 'w', () => save());
   Vim.map('jk', '<Esc>', 'insert');
   syncClipboard();

@@ -63,12 +63,16 @@ web/                      Svelte 5 + TS + Vite 8
                           current record, history, panels, palette, WebSocket
   src/lib/commands.ts     command registry + SPC leader + which-key + global keys
   src/lib/links.ts        pure link and path helpers (unit-tested in links.test.ts)
+  src/lib/outline.ts      pure org-style outline over Markdown lines: headings + list
+                          items as one tree, structure edits (outline.test.ts)
   src/lib/cm/             CodeMirror: wikilinks.ts, decor.ts (images, frontmatter),
-                          vimsetup.ts (global Vim actions), theme.ts
+                          vimsetup.ts (global Vim actions), outline.ts (folding,
+                          outline motions and keys), theme.ts
   src/components/         App (layout), Editor, RecordHeader, Info (backlinks),
                           Tree, Graph (scene DAG), RecordGraph (record graph,
                           also the local graph), Map, Palette, WhichKey
   e2e/smoke.mjs           Playwright browser smoke test (see Testing)
+  e2e/outline.mjs         Playwright test of the outline keys (on a fresh vault)
 ```
 
 ## Environment and commands
@@ -152,6 +156,11 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - It saves before switching records if dirty, and reloads live on external changes when not dirty.
   - No `basicSetup`: the extensions are listed by hand in `Editor.svelte`. The vim plugin hides the native selection, so `drawSelection()` is **required** (without it nothing shows a selection). Markdown is GFM (`markdownLanguage`).
   - Vim's unnamed register is mirrored to the system clipboard (`syncClipboard` in `vimsetup.ts`), like Doom's evil.
+- **Outline (org-mode style)**, keys in the README.
+  - Structure lives in `lib/outline.ts`, pure and line-based like `markdown.rs`: frontmatter and fenced code are opaque; an item's subtree is the lines indented past its bullet (plus lazy continuations); a node's `end` excludes trailing blank lines, so moves keep separators in place. Edits return the whole new line array + cursor; `cm/outline.ts` `apply()` turns it into one minimal change.
+  - Folds are our own `foldEffect` ranges (`codeFolding()` for the state and the `…` placeholder), not lang-markdown's fold service. A fold runs from the end of the node's first line to the end of its subtree. Folds are keyed by node text (`nodeKey`): `apply()` refolds what an edit touched, and `Editor.svelte` keeps keys per record id (memory only).
+  - Normal-mode keys are vim mappings (`setupOutlineVim`, mapped after vim's defaults, so they win: `gj/gk` are org sibling moves, not display lines; `<CR>` and `<Tab>` are dwim). Insert-mode keys are a `Prec.highest` CM keymap. Leader/M-x commands reach the editor through `setOutlineView` / `onEditor`.
+  - `SPC m` is the map, so the outline leader prefix is `SPC e`; heading jump is `SPC s i` (Doom's imenu).
 - **MapLibre 6** must be told where its worker is: `setWorkerUrl(import 'maplibre-gl/dist/maplibre-gl-worker.mjs?url')`. Without it, "Worker failed to load" errors appear in a production build.
   - Tiles are OSM raster from `tile.openstreetmap.org` (fine for personal use).
   - StreetView is a link-out URL, so no API key is needed.
@@ -174,7 +183,8 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 ## Testing
 
 - **Rust:** unit tests in `markdown.rs` and `config.rs`, plus integration tests in `crates/tametable-core/tests/vault.rs`. The fixture vault deliberately includes a broken link, a stray file and bad frontmatter, so issue detection gets exercised.
-- **Web unit tests:** `web/src/lib/links.test.ts` (vitest).
+- **Web unit tests:** `web/src/lib/{links,orderless,outline}.test.ts` (vitest).
+- **Outline browser test:** `web/e2e/outline.mjs` (32 checks: motions, folding, structure edits, leader commands, folds kept per record). It writes `notes/plan.md`; run it on a vault made with `tametable init` (usage in its header).
 - **Browser smoke test:** `web/e2e/smoke.mjs`.
   - It **mutates the vault**, so run it on a copy of the vault (e.g. under the git-ignored `target/`). Usage is in its header.
   - It ran with 18/18 checks passing: finder, which-key, link conceal/follow/back, autosave with `[[` completion, live external reload, the conflict banner, create place + map pin, rename rewriting links, and no console errors.

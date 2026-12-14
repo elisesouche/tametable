@@ -181,6 +181,30 @@ names show from zoom 12. `n/p` cycles pins, `Enter` opens. The ⌖ next to an
 address or a located ref in the record header shows it on the map. The tree:
 `j/k`, `Enter`, `n r m d`.
 
+#### Outline editing (org-mode style)
+
+Headings and list items behave like Org outlines, with Doom's evil-org keys
+(normal mode unless noted; `M-` is Alt):
+
+| Keys | |
+|---|---|
+| `TAB` | on a heading or list item: fold → children → subtree (elsewhere: forward, like `C-i`) |
+| `S-TAB` | whole record: overview → contents (all headings) → show all |
+| `za` `zc` `zo` `zO` `zR` `zM` | toggle, close, open, open recursively, open all, close all |
+| `]h` / `[h` | next / previous visible heading |
+| `gj` / `gk`, `gh` / `gl` | next / previous sibling (heading or item), parent / first child |
+| `M-h` / `M-l` (also insert) | promote / demote a heading, outdent / indent an item with its children |
+| `M-H` / `M-L` | promote / demote a heading's whole subtree |
+| `M-k` / `M-j` (also insert) | move a subtree or item (with its children) past its sibling; elsewhere, the line |
+| `C-RET` / `C-S-RET` (also insert) | new heading or item below the subtree / above, in insert mode (`M-RET` too) |
+| `TAB` / `S-TAB` in insert mode | indent / outdent the list item |
+| `RET` | on a task item, toggle `[ ]` / `[x]`; on a link, follow it |
+| `SPC s i` | jump to a heading of this record |
+| `SPC e …` | the same from the leader / `M-x`, plus `SPC e x` (add or toggle a checkbox), `SPC e -` (cycle the list bullet), `SPC e *` (turn a line or item into a heading and back) |
+
+Ordered lists renumber themselves after a move, and folds are remembered per
+record while the app is open. `Enter` in insert mode continues a list.
+
 The finders match like Emacs' orderless: space-separated terms in any order,
 accents and case ignored, regexps allowed; `!x` excludes, `=x` is literal,
 `~x` is flex.

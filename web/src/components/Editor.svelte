@@ -16,6 +16,7 @@
   import { decor } from '../lib/cm/decor';
   import { highlight, theme } from '../lib/cm/theme';
   import { setVimHandlers, setupVim } from '../lib/cm/vimsetup';
+  import { foldKeys, outlineExtensions, restoreFolds, setOutlineView } from '../lib/cm/outline';
 
   let host: HTMLDivElement;
   let view: EditorView;
@@ -26,6 +27,8 @@
   let saving = false;
   let conflict = $state<{ text: string; hash: string } | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Folded headings and items per record, restored when the record is opened again. */
+  const folds = new Map<string, string[]>();
 
   function follow(target: string) {
     const r = resolve(target, store.byId);
@@ -61,6 +64,7 @@
     rectangularSelection(),
     crosshairCursor(),
     bracketMatching(),
+    outlineExtensions(), // org-style folding and structure editing; before markdown's Enter keymap
     markdown({ base: markdownLanguage }), // GFM: tables, task lists, ~~strike~~
     highlight,
     theme,
@@ -91,10 +95,12 @@
     }),
   ];
 
-  function setDoc(text: string, keepCursor = false) {
+  function setDoc(text: string, keepCursor = false, folded: string[] = []) {
     const head = keepCursor ? Math.min(view.state.selection.main.head, text.length) : 0;
+    if (keepCursor) folded = foldKeys(view.state);
     const hadFocus = view.hasFocus;
     view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: head } }));
+    restoreFolds(view, folded);
     if (hadFocus) view.focus();
   }
 
@@ -103,13 +109,14 @@
     try {
       const { record, text } = await api.record(id);
       if (store.current !== id) return;
+      if (loadedId) folds.set(loadedId, foldKeys(view.state));
       loadedId = id;
       recordPath = record.path;
       baseHash = record.hash;
       dirty = false;
       conflict = null;
       store.currentRecord = record;
-      setDoc(text);
+      setDoc(text, false, folds.get(id));
     } catch (e) {
       store.notify(`Cannot open ${id}: ${(e as Error).message}`);
     }
@@ -167,6 +174,7 @@
     setupVim();
     setVimHandlers({ follow, save });
     view = new EditorView({ parent: host, state: EditorState.create({ doc: '', extensions }) });
+    setOutlineView(view);
     store.focusers.editor = () => view.focus();
     if (store.current) load(store.current);
     const off = store.onChange(async (changed) => {
@@ -188,6 +196,7 @@
     window.addEventListener('beforeunload', beforeUnload);
     return () => {
       off();
+      setOutlineView(null);
       window.removeEventListener('beforeunload', beforeUnload);
       view.destroy();
     };
