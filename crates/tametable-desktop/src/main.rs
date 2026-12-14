@@ -9,9 +9,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
+use tametable_core::config::is_vault;
 use tametable_core::{Recents, Vault};
 use tametable_server::{ServeOptions, serve_on};
 use tauri::webview::NewWindowResponse;
@@ -57,10 +58,6 @@ fn start(app: &AppHandle, arg: Option<PathBuf>) -> anyhow::Result<()> {
     };
     let url = start_server(vault)?;
     build_window(app, url)
-}
-
-fn is_vault(path: &Path) -> bool {
-    path.join(".tametable").join("config.toml").exists()
 }
 
 /// Bind a loopback port and serve the vault and the embedded UI on it.

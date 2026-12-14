@@ -9,6 +9,7 @@
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { vim } from '@replit/codemirror-vim';
   import { api, ApiError } from '../lib/api';
+  import { createLinkTarget } from '../lib/commands';
   import { dirname, isImage, relpath, resolve } from '../lib/links';
   import { store } from '../lib/store.svelte';
   import { refreshLinks, wikilinks } from '../lib/cm/wikilinks';
@@ -28,16 +29,8 @@
 
   function follow(target: string) {
     const r = resolve(target, store.byId);
-    if (r) return store.open(r.id);
-    store.pick(`"${target}" does not exist. Create it as…`, (store.config?.kind ?? []).map((k) => ({
-      label: k.label,
-      hint: k.name,
-      run: async () => {
-        const { id } = await api.create({ kind: k.name, title: target });
-        await store.refresh();
-        store.open(id);
-      },
-    })));
+    if (r) store.open(r.id);
+    else createLinkTarget(target);
   }
 
   async function upload(files: FileList, at: number) {

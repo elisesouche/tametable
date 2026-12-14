@@ -108,7 +108,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - Ids must be unique across the vault; a duplicate is reported and the first one wins.
 - **Link resolution order:** exact id, then the id in any case, then a title or alias (case-insensitive).
   - It is implemented twice: `Vault::resolve` (Rust) and `resolve` in `web/src/lib/links.ts`.
-  - **Change both together.**
+  - **Change both together.** Both go through lookup tables: `Vault`'s private `Index` (rebuilt by every `reload`, which also holds the backlinks), and in the UI an index cached per `store.byId` map (a `WeakMap`). So never mutate `Vault::records` or `store.byId` in place: reload, or derive a new map.
 - **Refs.**
   - Frontmatter keys listed in a kind's `refs` (scene: `next places characters items`, …) hold ids.
   - A value can be `id`, `"[[id]]"`, or for `next`, `{to: id, label: "…"}`.
@@ -123,12 +123,12 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - The editor then shows a banner ("Take the disk version" / "Keep mine").
 - **Rename** moves the file and its companion folder, then runs `rewrite_refs` over every record. That rewrites wikilinks anywhere, plus bare ids under any ref key (the union over all kinds). Titles are never touched.
 - **Delete** moves the record and its companion folder to `.tametable/trash/<unix-ts>/`. Nothing is ever hard-deleted.
-- **Reloads.** Every mutation, and every watcher event, triggers a full `Vault::reload()`. That's fine at this scale (about 50 records). Optimize only if a vault gets large.
+- **Reloads.** Every mutation, and every watcher event, triggers a full `Vault::reload()`. That's fine at this scale (about 50 records). Optimize only if a vault gets large. A broken `config.toml` keeps the last good config and reports `Issue::ConfigError`.
 - **API.**
   - Ids contain `/`, so the API takes ids as **query parameters** (`/api/record?id=police/audition`), not path segments.
   - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach}`; `GET /files/*` (raw vault files); `GET /ws`.
 - **WebSocket.**
-  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field) broadcast their own diff (`announce`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
+  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field) broadcast their own diff (`announce`; handlers wrap the write in `mutate()`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
   - Clients may send `{"type":"focus","id"}`, which is re-broadcast. It is meant for an Emacs follow mode. The UI sends it but doesn't act on incoming ones yet.
 
 ## Frontend notes

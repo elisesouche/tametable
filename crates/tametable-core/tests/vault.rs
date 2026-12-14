@@ -196,3 +196,29 @@ fn attach_files() {
     assert_eq!(p, "scenes/police/plan-2.png");
     assert!(v.get("police").unwrap().attachments.contains(&p));
 }
+
+#[test]
+fn backlinks_follow_edits() {
+    let (_d, mut v) = fixture();
+    assert!(v.backlinks("club").iter().any(|r| r.id == "encheres"));
+    // a new record linking by title shows up; the index is rebuilt on reload
+    v.create("note", "Rappel", "Voir [[Théano Papadopoulou]].\n")
+        .unwrap();
+    let back: Vec<_> = v.backlinks("theano").iter().map(|r| r.id.clone()).collect();
+    assert_eq!(back, ["encheres", "rappel"]);
+    assert!(v.backlinks("nobody").is_empty());
+}
+
+#[test]
+fn broken_config_keeps_the_last_good_one() {
+    let (d, mut v) = fixture();
+    let kinds = v.config.kinds.clone();
+    std::fs::write(d.path().join(".tametable/config.toml"), "kind = [").unwrap();
+    v.reload().unwrap();
+    assert_eq!(v.config.kinds, kinds);
+    assert!(
+        v.issues
+            .iter()
+            .any(|i| matches!(i, Issue::ConfigError { .. }))
+    );
+}

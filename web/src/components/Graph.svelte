@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import cytoscape from 'cytoscape';
   import elk from 'cytoscape-elk';
+  import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
   import { connectScene, newScene } from '../lib/commands';
 
@@ -13,7 +14,6 @@
   /** Elements of the last layout: autosaves refresh the graph, relayout only on a real change. */
   let shape = '';
 
-  const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
   function render() {
     if (!cy) return;
@@ -104,21 +104,21 @@
       boxSelectionEnabled: false,
       style: [
         { selector: 'node', style: {
-          label: 'data(label)', 'font-size': 11, color: css('--fg'), 'text-wrap': 'wrap', 'text-max-width': '110px',
+          label: 'data(label)', 'font-size': 11, color: cssVar('--fg'), 'text-wrap': 'wrap', 'text-max-width': '110px',
           'text-valign': 'center', 'text-halign': 'center', shape: 'round-rectangle', width: 120, height: 36,
-          'background-color': css('--node'), 'border-width': 1, 'border-color': css('--border'),
+          'background-color': cssVar('--node'), 'border-width': 1, 'border-color': cssVar('--border'),
         } },
-        { selector: 'node.played', style: { 'background-color': css('--node-played'), color: css('--muted') } },
+        { selector: 'node.played', style: { 'background-color': cssVar('--node-played'), color: cssVar('--muted') } },
         { selector: 'node.act', style: {
-          'background-opacity': 0.04, 'background-color': css('--accent'), 'border-color': css('--border'),
-          'text-valign': 'top', 'text-halign': 'center', 'font-size': 12, color: css('--muted'), padding: '14px',
+          'background-opacity': 0.04, 'background-color': cssVar('--accent'), 'border-color': cssVar('--border'),
+          'text-valign': 'top', 'text-halign': 'center', 'font-size': 12, color: cssVar('--muted'), padding: '14px',
         } },
-        { selector: 'node.current', style: { 'border-color': css('--accent'), 'border-width': 2.5 } },
-        { selector: 'node.selected', style: { 'underlay-color': css('--accent'), 'underlay-opacity': 0.25, 'underlay-padding': 5 } },
+        { selector: 'node.current', style: { 'border-color': cssVar('--accent'), 'border-width': 2.5 } },
+        { selector: 'node.selected', style: { 'underlay-color': cssVar('--accent'), 'underlay-opacity': 0.25, 'underlay-padding': 5 } },
         { selector: 'edge', style: {
-          width: 1.2, 'line-color': css('--edge'), 'target-arrow-color': css('--edge'), 'target-arrow-shape': 'triangle',
-          'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: css('--muted'),
-          'text-background-color': css('--bg'), 'text-background-opacity': 1, 'text-background-padding': '2px',
+          width: 1.2, 'line-color': cssVar('--edge'), 'target-arrow-color': cssVar('--edge'), 'target-arrow-shape': 'triangle',
+          'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: cssVar('--muted'),
+          'text-background-color': cssVar('--bg'), 'text-background-opacity': 1, 'text-background-padding': '2px',
         } },
       ],
     });

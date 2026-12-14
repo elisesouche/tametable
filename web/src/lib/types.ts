@@ -69,6 +69,7 @@ export interface PlaceFeature {
 }
 
 export type Issue =
+  | { type: 'config-error'; error: string }
   | { type: 'broken-link'; from: string; target: string }
   | { type: 'duplicate-id'; id: string; paths: string[] }
   | { type: 'outside-layout'; path: string }

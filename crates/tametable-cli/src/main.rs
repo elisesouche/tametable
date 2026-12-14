@@ -80,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
                 }
                 None => Recents::load(recents_file.clone())
                     .last()
-                    .filter(|p| p.join(".tametable").join("config.toml").exists())
+                    .filter(|p| tametable_core::config::is_vault(p))
                     .and_then(|p| Vault::open(p).ok()),
             };
             let web = web.or_else(|| {

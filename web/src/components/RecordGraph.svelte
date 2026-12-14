@@ -4,6 +4,7 @@
   // record's neighbourhood, `depth` hops away.
   import { onMount, untrack } from 'svelte';
   import cytoscape from 'cytoscape';
+  import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
   import { kindColor as color } from '../lib/kinds';
 
@@ -18,7 +19,6 @@
   /** A layout was asked for while hidden (0×0), where cose/concentric collapse. */
   let pending = false;
 
-  const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
   interface Edge { from: string; to: string; parent?: boolean }
 
@@ -32,14 +32,14 @@
     const hops = new Map<string, number>();
     if (!store.current || !store.byId.has(store.current)) return hops;
     hops.set(store.current, 0);
-    let frontier = [store.current];
-    for (let d = 1; d <= depth && frontier.length; d++) {
-      const next: string[] = [];
+    let frontier = new Set([store.current]);
+    for (let d = 1; d <= depth && frontier.size; d++) {
+      const next = new Set<string>();
       for (const e of allEdges) {
         for (const [a, b] of [[e.from, e.to], [e.to, e.from]]) {
-          if (frontier.includes(a) && !hops.has(b) && store.byId.has(b)) {
+          if (frontier.has(a) && !hops.has(b) && store.byId.has(b)) {
             hops.set(b, d);
-            next.push(b);
+            next.add(b);
           }
         }
       }
@@ -152,17 +152,17 @@
       style: [
         { selector: 'node', style: {
           width: 'data(size)', height: 'data(size)', 'background-color': 'data(color)',
-          label: 'data(label)', 'font-size': 10, color: css('--fg-dim'), 'text-valign': 'bottom', 'text-margin-y': 3,
+          label: 'data(label)', 'font-size': 10, color: cssVar('--fg-dim'), 'text-valign': 'bottom', 'text-margin-y': 3,
           'text-wrap': 'ellipsis', 'text-max-width': '120px', 'min-zoomed-font-size': 7, 'text-opacity': 0.85,
         } },
-        { selector: 'node.current', style: { 'border-width': 3, 'border-color': css('--fg'), color: css('--fg'), 'font-size': 12 } },
-        { selector: 'node.selected', style: { 'underlay-color': css('--accent'), 'underlay-opacity': 0.35, 'underlay-padding': 6 } },
+        { selector: 'node.current', style: { 'border-width': 3, 'border-color': cssVar('--fg'), color: cssVar('--fg'), 'font-size': 12 } },
+        { selector: 'node.selected', style: { 'underlay-color': cssVar('--accent'), 'underlay-opacity': 0.35, 'underlay-padding': 6 } },
         { selector: 'edge', style: {
-          width: 1, 'line-color': css('--edge'), 'line-opacity': 0.6, 'curve-style': 'bezier',
-          'target-arrow-shape': 'triangle', 'target-arrow-color': css('--edge'), 'arrow-scale': 0.6,
+          width: 1, 'line-color': cssVar('--edge'), 'line-opacity': 0.6, 'curve-style': 'bezier',
+          'target-arrow-shape': 'triangle', 'target-arrow-color': cssVar('--edge'), 'arrow-scale': 0.6,
         } },
         { selector: 'edge.parent', style: { 'line-style': 'dashed', 'target-arrow-shape': 'none' } },
-        { selector: 'edge.near', style: { 'line-color': css('--accent'), 'target-arrow-color': css('--accent'), 'line-opacity': 1, width: 1.6 } },
+        { selector: 'edge.near', style: { 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), 'line-opacity': 1, width: 1.6 } },
       ],
     });
     cy.on('tap', 'node', (e) => {

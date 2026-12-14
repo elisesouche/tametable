@@ -28,6 +28,15 @@ describe('resolve and label', () => {
     expect(resolve('théano', records)?.id).toBe('theano');
     expect(resolve('nobody', records)).toBeUndefined();
   });
+  it('prefers an id in any case over a title, and the first record on ties', () => {
+    const m = new Map([
+      ['a', rec('a', 'Bob')],
+      ['b', rec('b', 'Same')],
+      ['bob', rec('bob', 'Same')],
+    ]);
+    expect(resolve('BOB', m)?.id).toBe('bob');
+    expect(resolve('same', m)?.id).toBe('b');
+  });
   it('labels links', () => {
     expect(linkLabel({ target: 'theano', alias: null, heading: null }, records)).toBe('Théano Papadopoulou');
     expect(linkLabel({ target: 'theano', alias: 'elle', heading: null }, records)).toBe('elle');

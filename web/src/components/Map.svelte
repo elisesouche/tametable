@@ -4,6 +4,7 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
   import { api } from '../lib/api';
+  import { escapeHtml as esc } from '../lib/dom';
   import { streetViewUrl } from '../lib/links';
   import { kindColor } from '../lib/kinds';
   import { store } from '../lib/store.svelte';
@@ -21,8 +22,6 @@
   let showLabels = $state(false);
   let dragHandlers = new Map<string, () => void>();
   let cursor = 0;
-
-  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
   function popupHtml(f: PlaceFeature) {
     const p = f.properties;

@@ -61,6 +61,20 @@ export type PaletteRequest =
 
 type ChangeListener = (changed: string[], deleted: string[]) => void;
 
+/** What the server pushes on the WebSocket. */
+type ServerMessage =
+  | { type: 'changed'; changed: string[]; deleted: string[]; renamed?: Record<string, string> }
+  | { type: 'vault' }
+  | { type: 'focus'; id: string };
+
+/** The record id in the URL hash (`#police/audition`), or ''. */
+const hashId = () => decodeURIComponent(location.hash.slice(1));
+
+/** Show `id` in the URL hash without a history entry; `null` clears the hash. */
+export function setHashId(id: string | null) {
+  history.replaceState(null, '', id === null ? location.pathname : '#' + encodeURIComponent(id));
+}
+
 class Store {
   config = $state<Config | null>(null);
   records = $state<Summary[]>([]);
@@ -93,7 +107,21 @@ class Store {
   private ws: WebSocket | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async refresh() {
+  private refreshSeq = 0;
+  private latestRefresh: Promise<void> = Promise.resolve();
+
+  /**
+   * Reload everything derived from the vault. Calls may overlap (a rename
+   * sends two change messages): a call overtaken by a newer one drops its
+   * now stale answers and resolves when the newer one has landed.
+   */
+  refresh(): Promise<void> {
+    const seq = ++this.refreshSeq;
+    this.latestRefresh = this.fetchAll(seq);
+    return this.latestRefresh;
+  }
+
+  private async fetchAll(seq: number): Promise<void> {
     const [records, graph, links, places, issues] = await Promise.all([
       api.records(),
       api.scenes(),
@@ -101,6 +129,7 @@ class Store {
       api.places(),
       api.issues(),
     ]);
+    if (seq !== this.refreshSeq) return this.latestRefresh;
     this.records = records;
     this.graph = graph;
     this.links = links.edges;
@@ -116,11 +145,11 @@ class Store {
     this.config = await api.config();
     await this.refresh();
     this.connect();
-    const fromHash = decodeURIComponent(location.hash.slice(1));
+    const fromHash = hashId();
     const start = this.byId.has(fromHash) ? fromHash : this.byId.has('campaign') ? 'campaign' : this.records[0]?.id;
     if (start) this.open(start, false);
     window.addEventListener('hashchange', () => {
-      const id = decodeURIComponent(location.hash.slice(1));
+      const id = hashId();
       if (id && id !== this.current && this.byId.has(id)) this.open(id);
     });
   }
@@ -132,7 +161,7 @@ class Store {
       this.forward = [];
     }
     this.current = id;
-    history.replaceState(null, '', '#' + encodeURIComponent(id));
+    setHashId(id);
     this.send({ type: 'focus', id });
   }
 
@@ -210,29 +239,39 @@ class Store {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
-    ws.onmessage = async (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'changed') {
+    ws.onmessage = (ev) => {
+      this.receive(JSON.parse(ev.data) as ServerMessage).catch((e) =>
+        this.notify(`Cannot refresh from the server: ${(e as Error).message}`),
+      );
+    };
+    ws.onclose = () => setTimeout(() => this.connect(), 1000);
+  }
+
+  private async receive(msg: ServerMessage) {
+    switch (msg.type) {
+      case 'changed': {
         await this.refresh();
         // the record shown was renamed (here or in another tab): follow it
-        const renamedTo: string | undefined = this.current ? msg.renamed?.[this.current] : undefined;
+        const renamedTo = this.current ? msg.renamed?.[this.current] : undefined;
         if (renamedTo && this.byId.has(renamedTo)) {
           this.current = renamedTo;
-          history.replaceState(null, '', '#' + encodeURIComponent(renamedTo));
+          setHashId(renamedTo);
         }
         for (const fn of this.listeners) fn(msg.changed, msg.deleted);
         if (this.current && msg.deleted.includes(this.current) && !this.byId.has(this.current)) {
           this.notify(`${this.current} was deleted`);
         }
+        break;
       }
-      if (msg.type === 'vault') {
+      case 'vault':
         // another tab switched vaults: everything we hold is stale
-        history.replaceState(null, '', location.pathname);
+        setHashId(null);
         location.reload();
-      }
-      // `focus` messages from other clients (e.g. Emacs) are followed later
-    };
-    ws.onclose = () => setTimeout(() => this.connect(), 1000);
+        break;
+      case 'focus':
+        // from other clients (e.g. Emacs): to be followed later
+        break;
+    }
   }
 
   // ------------------------------------------------------------ palette

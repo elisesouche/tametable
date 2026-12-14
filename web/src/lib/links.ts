@@ -35,16 +35,44 @@ export function parseLinks(text: string, base = 0): ParsedLink[] {
   return out;
 }
 
-/** Same resolution order as the server: id, id (any case), title/alias. */
+interface ResolveIndex {
+  /** Lowercased id → record. The first record in map order wins. */
+  ids: Map<string, Summary>;
+  /** Lowercased title or alias → record. The first record in map order wins. */
+  names: Map<string, Summary>;
+}
+
+// The store derives a fresh map whenever the records change, so an index per
+// map instance stays exact, and goes away with the map.
+const indexes = new WeakMap<Map<string, Summary>, ResolveIndex>();
+
+function indexOf(records: Map<string, Summary>): ResolveIndex {
+  let ix = indexes.get(records);
+  if (ix) return ix;
+  ix = { ids: new Map(), names: new Map() };
+  const add = (m: Map<string, Summary>, key: string, r: Summary) => {
+    if (!m.has(key)) m.set(key, r);
+  };
+  for (const r of records.values()) {
+    add(ix.ids, r.id.toLowerCase(), r);
+    add(ix.names, r.title.toLowerCase(), r);
+    for (const a of r.aliases) add(ix.names, a.toLowerCase(), r);
+  }
+  indexes.set(records, ix);
+  return ix;
+}
+
+/**
+ * Same resolution order as the server (`Vault::resolve`): id, id (any case),
+ * title/alias. `records` must not be mutated after a first call: the index
+ * built for it would go stale.
+ */
 export function resolve(target: string, records: Map<string, Summary>): Summary | undefined {
   const exact = records.get(target);
   if (exact) return exact;
   const lower = target.toLowerCase();
-  for (const r of records.values()) if (r.id.toLowerCase() === lower) return r;
-  for (const r of records.values()) {
-    if (r.title.toLowerCase() === lower || r.aliases.some((a) => a.toLowerCase() === lower)) return r;
-  }
-  return undefined;
+  const ix = indexOf(records);
+  return ix.ids.get(lower) ?? ix.names.get(lower);
 }
 
 /** Display text of a link: alias, else the target's title, else the raw target. */

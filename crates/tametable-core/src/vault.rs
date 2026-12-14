@@ -4,10 +4,23 @@
 use crate::config::{CAMPAIGN_ID, CONFIG_DIR, Config};
 use crate::markdown::{self, Heading, Link};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const CAMPAIGN_KIND: &str = "campaign";
+/// Suffix of the temp files `atomic_write` renames into place.
+pub const TMP_SUFFIX: &str = ".tametable-tmp";
+
+/// Where `delete` moves records: `<root>/.tametable/trash/`.
+pub fn trash_dir(root: &Path) -> PathBuf {
+    root.join(CONFIG_DIR).join("trash")
+}
+
+/// Whether `path` is one of `atomic_write`'s temp files.
+pub fn is_temp_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(TMP_SUFFIX))
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Ref {
@@ -38,16 +51,47 @@ pub struct Record {
     pub hash: String,
 }
 
+impl Record {
+    /// Every link target, unresolved: body wikilinks, then frontmatter refs.
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        self.links
+            .iter()
+            .map(|l| l.target.as_str())
+            .chain(self.refs.iter().map(|r| r.target.as_str()))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Issue {
-    BrokenLink { from: String, target: String },
-    DuplicateId { id: String, paths: Vec<String> },
-    OutsideLayout { path: String },
-    OrphanFolder { path: String },
-    FrontmatterError { id: String, error: String },
-    Cycle { ids: Vec<String> },
-    IsolatedScene { id: String },
+    /// `config.toml` stopped parsing; the last good config stays in use.
+    ConfigError {
+        error: String,
+    },
+    BrokenLink {
+        from: String,
+        target: String,
+    },
+    DuplicateId {
+        id: String,
+        paths: Vec<String>,
+    },
+    OutsideLayout {
+        path: String,
+    },
+    OrphanFolder {
+        path: String,
+    },
+    FrontmatterError {
+        id: String,
+        error: String,
+    },
+    Cycle {
+        ids: Vec<String>,
+    },
+    IsolatedScene {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,8 +145,23 @@ pub type Result<T> = std::result::Result<T, VaultError>;
 pub struct Vault {
     pub root: PathBuf,
     pub config: Config,
+    /// Read-only outside this module: change records through the operations
+    /// below, which reload the vault and keep `index` in step.
     pub records: BTreeMap<String, Record>,
     pub issues: Vec<Issue>,
+    index: Index,
+}
+
+/// Lookup tables rebuilt by every reload, so that resolving a link and
+/// listing backlinks don't scan the whole vault.
+#[derive(Debug, Clone, Default)]
+struct Index {
+    /// Lowercased id → id. The first record in id order wins.
+    ids: HashMap<String, String>,
+    /// Lowercased title or alias → id. The first record in id order wins.
+    names: HashMap<String, String>,
+    /// Id → the ids of the records linking to it (body or refs), sorted.
+    backlinks: HashMap<String, BTreeSet<String>>,
 }
 
 fn rel(root: &Path, p: &Path) -> String {
@@ -124,8 +183,7 @@ impl Vault {
         let mut v = Vault {
             root,
             config,
-            records: BTreeMap::new(),
-            issues: vec![],
+            ..Vault::empty()
         };
         v.reload()?;
         Ok(v)
@@ -139,6 +197,7 @@ impl Vault {
             config: Config::default(),
             records: BTreeMap::new(),
             issues: vec![],
+            index: Index::default(),
         }
     }
 
@@ -150,10 +209,7 @@ impl Vault {
     /// Initialize an empty vault: config file and kind folders.
     pub fn init(root: &Path, config: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(root.join(CONFIG_DIR))?;
-        std::fs::write(
-            root.join(CONFIG_DIR).join(crate::config::CONFIG_FILE),
-            config.to_toml(),
-        )?;
+        std::fs::write(Config::path(root), config.to_toml())?;
         for k in &config.kinds {
             std::fs::create_dir_all(root.join(&k.dir))?;
         }
@@ -162,10 +218,16 @@ impl Vault {
 
     /// Rescan the whole vault from disk.
     pub fn reload(&mut self) -> std::io::Result<()> {
-        self.config = Config::load(&self.root).unwrap_or_default();
-        let mut records: BTreeMap<String, Record> = BTreeMap::new();
         let mut issues = vec![];
-        let mut seen: HashMap<String, Vec<String>> = HashMap::new();
+        match Config::load(&self.root) {
+            Ok(c) => self.config = c,
+            Err(e) => issues.push(Issue::ConfigError {
+                error: format!("{e:#}"),
+            }),
+        }
+        let mut records: BTreeMap<String, Record> = BTreeMap::new();
+        // BTreeMap: duplicate ids are reported in a stable order
+        let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         let mut add = |rec: Record, records: &mut BTreeMap<String, Record>| {
             seen.entry(rec.id.clone())
@@ -195,7 +257,7 @@ impl Vault {
             issues.push(Issue::OutsideLayout { path: name });
         }
 
-        for kind in self.config.kinds.clone() {
+        for kind in &self.config.kinds {
             let dir = self.root.join(&kind.dir);
             if !dir.is_dir() {
                 continue;
@@ -273,8 +335,39 @@ impl Vault {
         }
         self.records = records;
         self.issues = issues;
+        self.build_index();
         self.check_links_and_graph();
         Ok(())
+    }
+
+    fn build_index(&mut self) {
+        let mut index = Index::default();
+        for r in self.records.values() {
+            index
+                .ids
+                .entry(r.id.to_lowercase())
+                .or_insert_with(|| r.id.clone());
+            for name in std::iter::once(&r.title).chain(&r.aliases) {
+                index
+                    .names
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| r.id.clone());
+            }
+        }
+        self.index = index;
+        // backlinks need resolution, hence the names above first
+        let mut backlinks: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for r in self.records.values() {
+            for t in r.targets() {
+                if let Some(to) = self.resolve(t).filter(|to| to.id != r.id) {
+                    backlinks
+                        .entry(to.id.clone())
+                        .or_default()
+                        .insert(r.id.clone());
+                }
+            }
+        }
+        self.index.backlinks = backlinks;
     }
 
     fn parse_file(
@@ -318,7 +411,7 @@ impl Vault {
                 _ => vec![],
             }
         };
-        let headings = markdown::headings(text);
+        let (links, headings) = markdown::links_and_headings(text);
         let title = fields
             .get("title")
             .and_then(|v| v.as_str())
@@ -377,7 +470,7 @@ impl Vault {
             aliases: strs(fields.get("aliases")),
             tags: strs(fields.get("tags")),
             frontmatter_error,
-            links: markdown::links(text),
+            links,
             refs,
             headings,
             children: vec![],
@@ -394,29 +487,23 @@ impl Vault {
             return Some(r);
         }
         let lower = target.to_lowercase();
-        self.records
-            .values()
-            .find(|r| r.id.to_lowercase() == lower)
-            .or_else(|| {
-                self.records.values().find(|r| {
-                    r.title.to_lowercase() == lower
-                        || r.aliases.iter().any(|a| a.to_lowercase() == lower)
-                })
-            })
+        let id = self
+            .index
+            .ids
+            .get(&lower)
+            .or_else(|| self.index.names.get(&lower))?;
+        self.records.get(id)
     }
 
-    /// Ids of records linking to `id` (through the body or frontmatter refs).
+    /// Records linking to `id` (through the body or frontmatter refs), in id
+    /// order.
     pub fn backlinks(&self, id: &str) -> Vec<&Record> {
-        self.records
-            .values()
-            .filter(|r| r.id != id)
-            .filter(|r| {
-                r.links
-                    .iter()
-                    .map(|l| &l.target)
-                    .chain(r.refs.iter().map(|x| &x.target))
-                    .any(|t| self.resolve(t).is_some_and(|x| x.id == id))
-            })
+        self.index
+            .backlinks
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|from| self.records.get(from))
             .collect()
     }
 
@@ -461,10 +548,7 @@ impl Vault {
             .records
             .values()
             .flat_map(|r| {
-                r.links
-                    .iter()
-                    .map(|l| &l.target)
-                    .chain(r.refs.iter().map(|x| &x.target))
+                r.targets()
                     .filter_map(|t| self.resolve(t))
                     .filter(|t| t.id != r.id)
                     .map(|t| LinkEdge {
@@ -487,18 +571,12 @@ impl Vault {
                     error: e.clone(),
                 });
             }
-            let targets: Vec<&String> = r
-                .links
-                .iter()
-                .map(|l| &l.target)
-                .chain(r.refs.iter().map(|x| &x.target))
-                .collect();
             let mut reported = HashSet::new();
-            for t in targets {
-                if self.resolve(t).is_none() && reported.insert(t.clone()) {
+            for t in r.targets() {
+                if self.resolve(t).is_none() && reported.insert(t) {
                     issues.push(Issue::BrokenLink {
                         from: r.id.clone(),
-                        target: t.clone(),
+                        target: t.to_string(),
                     });
                 }
             }
@@ -522,8 +600,13 @@ impl Vault {
             }
         }
         if g.nodes.len() > 1 {
+            let linked: HashSet<&str> = g
+                .edges
+                .iter()
+                .flat_map(|e| [e.from.as_str(), e.to.as_str()])
+                .collect();
             for n in &g.nodes {
-                if !g.edges.iter().any(|e| e.from == n.id || e.to == n.id) {
+                if !linked.contains(n.id.as_str()) {
                     issues.push(Issue::IsolatedScene { id: n.id.clone() });
                 }
             }
@@ -581,30 +664,29 @@ impl Vault {
     pub fn create(&mut self, kind: &str, title: &str, body: &str) -> Result<String> {
         let dir = self.kind_dir(kind)?;
         let id = self.unique_id(&markdown::slugify(title));
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{id}.md"));
-        if path.exists() {
-            return Err(VaultError::Exists(id));
-        }
-        let title_json = serde_json::to_string(title).unwrap();
-        atomic_write(&path, &format!("---\ntitle: {title_json}\n---\n\n{body}"))?;
-        self.reload()?;
-        Ok(id)
+        self.create_file(&dir, id, title, body)
     }
 
     /// Create a sub-note in `parent`'s companion folder; returns its id.
     pub fn create_child(&mut self, parent: &str, title: &str, body: &str) -> Result<String> {
         let p = self.get(parent)?;
-        let top = p.parent.clone().unwrap_or_else(|| p.id.clone());
-        let dir = self.companion_dir(parent)?;
+        let top = p.parent.as_deref().unwrap_or(&p.id);
         let id = self.unique_id(&format!("{top}/{}", markdown::slugify(title)));
-        std::fs::create_dir_all(&dir)?;
-        let title_json = serde_json::to_string(title).unwrap();
-        let stem = id.rsplit('/').next().unwrap();
-        atomic_write(
-            &dir.join(format!("{stem}.md")),
-            &format!("---\ntitle: {title_json}\n---\n\n{body}"),
-        )?;
+        let dir = self.companion_dir(parent)?;
+        self.create_file(&dir, id, title, body)
+    }
+
+    /// Write a new record file for `id` (its last segment names the file)
+    /// in `dir`, then reload.
+    fn create_file(&mut self, dir: &Path, id: String, title: &str, body: &str) -> Result<String> {
+        let stem = id.rsplit('/').next().unwrap_or(&id);
+        let path = dir.join(format!("{stem}.md"));
+        if path.exists() {
+            return Err(VaultError::Exists(id));
+        }
+        std::fs::create_dir_all(dir)?;
+        let title_json = serde_json::to_string(title).expect("a string serializes");
+        atomic_write(&path, &format!("---\ntitle: {title_json}\n---\n\n{body}"))?;
         self.reload()?;
         Ok(id)
     }
@@ -639,14 +721,6 @@ impl Vault {
         self.write(id, &new, None)
     }
 
-    fn all_ref_keys(&self) -> HashSet<String> {
-        self.config
-            .kinds
-            .iter()
-            .flat_map(|k| k.refs.iter().cloned())
-            .collect()
-    }
-
     /// Change a record's id, moving its file and companion folder and
     /// rewriting every reference in the vault. Returns the new id (slugified)
     /// and the number of rewrites.
@@ -677,12 +751,16 @@ impl Vault {
                 std::fs::rename(dir.join(id), dir.join(&new_id))?;
             }
         }
-        let keys = self.all_ref_keys();
+        let keys = self.config.all_ref_keys();
         let mut count = 0;
         self.reload()?;
         for rec in self.records.values() {
             let p = self.root.join(&rec.path);
             let text = std::fs::read_to_string(&p)?;
+            // every reference rewrite_refs would find spells the old id
+            if !text.contains(id) {
+                continue;
+            }
             let (new, n) = markdown::rewrite_refs(&text, id, &new_id, &keys);
             if n > 0 {
                 atomic_write(&p, &new)?;
@@ -717,11 +795,7 @@ impl Vault {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let trash = self
-            .root
-            .join(CONFIG_DIR)
-            .join("trash")
-            .join(stamp.to_string());
+        let trash = trash_dir(&self.root).join(stamp.to_string());
         let src = self.root.join(&r.path);
         let dst = trash.join(&r.path);
         std::fs::create_dir_all(dst.parent().unwrap())?;
@@ -782,7 +856,7 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tametable-tmp"));
+    let tmp = path.with_file_name(format!(".{name}{TMP_SUFFIX}"));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }

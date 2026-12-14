@@ -4,7 +4,8 @@
 //! Kinds are declared here so other games can add or rename them.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 pub const CONFIG_DIR: &str = ".tametable";
 pub const CONFIG_FILE: &str = "config.toml";
@@ -90,8 +91,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// `<root>/.tametable/config.toml`.
+    pub fn path(root: &Path) -> PathBuf {
+        root.join(CONFIG_DIR).join(CONFIG_FILE)
+    }
+
     pub fn load(root: &Path) -> anyhow::Result<Self> {
-        let p = root.join(CONFIG_DIR).join(CONFIG_FILE);
+        let p = Self::path(root);
         if !p.exists() {
             return Ok(Config::default());
         }
@@ -107,15 +113,18 @@ impl Config {
         self.kinds.iter().find(|k| k.name == name)
     }
 
-    pub fn kind_by_dir(&self, dir: &str) -> Option<&KindDef> {
-        self.kinds.iter().find(|k| k.dir == dir)
+    /// Every frontmatter key that may hold record ids, across all kinds.
+    pub fn all_ref_keys(&self) -> HashSet<String> {
+        self.kinds
+            .iter()
+            .flat_map(|k| k.refs.iter().cloned())
+            .collect()
     }
+}
 
-    /// Every frontmatter key that may hold record ids, across kinds.
-    pub fn is_ref_key(&self, kind: &str, key: &str) -> bool {
-        self.kind(kind)
-            .is_some_and(|k| k.refs.iter().any(|r| r == key))
-    }
+/// Whether `root` holds a vault (it has a config file).
+pub fn is_vault(root: &Path) -> bool {
+    Config::path(root).is_file()
 }
 
 #[cfg(test)]

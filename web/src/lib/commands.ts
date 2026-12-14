@@ -1,7 +1,7 @@
 // Commands and their Doom-style leader bindings (SPC …).
 import { api, ApiError } from './api';
 import { streetViewUrl } from './links';
-import { isSide, isTab, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
+import { isSide, isTab, setHashId, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
 
 export interface Command {
   keys: string; // e.g. "f f", after SPC
@@ -37,35 +37,43 @@ async function guard(f: () => Promise<void>) {
   }
 }
 
+/** Create a record (of a kind, or as a sub-note of `parent`), then open it in the editor. */
+export function createAndOpen(args: { kind?: string; parent?: string; title: string }) {
+  return guard(async () => {
+    const { id } = await api.create(args);
+    await store.refresh();
+    store.open(id);
+    store.focus('editor');
+  });
+}
+
+/** Pick a kind in the finder, then run `then` with it. */
+function pickKind(prompt: string, then: (kind: string) => void | Promise<void>) {
+  store.pick(
+    prompt,
+    (store.config?.kind ?? []).map((k) => ({ label: k.label, hint: k.name, run: () => then(k.name) })),
+  );
+}
+
 export function newRecord(kind?: string) {
   const create = async (k: string) => {
     const title = await store.ask(`New ${store.kindLabel(k).toLowerCase()}: title`);
-    if (!title) return;
-    await guard(async () => {
-      const { id } = await api.create({ kind: k, title });
-      await store.refresh();
-      store.open(id);
-      store.focus('editor');
-    });
+    if (title) await createAndOpen({ kind: k, title });
   };
   if (kind) return create(kind);
-  store.pick(
-    'New record: kind',
-    (store.config?.kind ?? []).map((k) => ({ label: k.label, hint: k.name, run: () => create(k.name) })),
-  );
+  pickKind('New record: kind', create);
+}
+
+/** Offer to create the record a broken link points to, titled after the link. */
+export function createLinkTarget(target: string) {
+  pickKind(`"${target}" does not exist. Create it as…`, (kind) => createAndOpen({ kind, title: target }));
 }
 
 export async function newChild() {
   const parent = store.current;
   if (!parent) return;
   const title = await store.ask(`New sub-note of ${store.byId.get(parent)?.title}: title`);
-  if (!title) return;
-  await guard(async () => {
-    const { id } = await api.create({ parent, title });
-    await store.refresh();
-    store.open(id);
-    store.focus('editor');
-  });
+  if (title) await createAndOpen({ parent, title });
 }
 
 export async function renameRecord(id = store.current) {
@@ -83,18 +91,12 @@ export async function renameRecord(id = store.current) {
 
 export function moveRecord(id = store.current) {
   if (!id || id === 'campaign' || store.byId.get(id)?.parent) return;
-  store.pick(
-    `Move ${store.byId.get(id)?.title} to kind`,
-    (store.config?.kind ?? []).map((k) => ({
-      label: k.label,
-      hint: k.name,
-      run: () =>
-        guard(async () => {
-          await api.move(id, k.name);
-          await store.refresh();
-          store.notify(`Moved to ${k.label}`);
-        }),
-    })),
+  pickKind(`Move ${store.byId.get(id)?.title} to kind`, (kind) =>
+    guard(async () => {
+      await api.move(id, kind);
+      await store.refresh();
+      store.notify(`Moved to ${store.kindLabel(kind)}`);
+    }),
   );
 }
 
@@ -127,6 +129,8 @@ export function showIssues() {
         return { label: 'Scene with no edges', hint: i.id, run: () => store.open(i.id) };
       case 'cycle':
         return { label: `Cycle: ${i.ids.join(' → ')}`, hint: 'scenes', run: () => store.open(i.ids[0]) };
+      case 'config-error':
+        return { label: `config.toml: ${i.error}`, hint: 'the last good config is in use', run: () => {} };
       case 'duplicate-id':
         return { label: `Duplicate id ${i.id}`, hint: i.paths.join(', '), run: () => {} };
       default:
@@ -143,7 +147,7 @@ export async function switchVault() {
   const open = (path: string, create = false) =>
     guard(async () => {
       await api.openVault(path, create);
-      history.replaceState(null, '', location.pathname);
+      setHashId(null);
       location.reload();
     });
   const items: PaletteItem[] = recent.map((v) => ({

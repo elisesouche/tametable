@@ -11,10 +11,7 @@
   interface Group { kind: string; label: string; rows: Row[] }
 
   const groups = $derived.by((): Group[] => {
-    const kids = new Map<string, Summary[]>();
-    for (const r of store.records) {
-      if (r.parent) kids.set(r.parent, [...(kids.get(r.parent) ?? []), r]);
-    }
+    const kids = groupBy(store.records.filter((r) => r.parent), (r) => r.parent!);
     const rowsFor = (r: Summary, depth: number): Row[] => [
       { id: r.id, title: r.title, depth, kind: r.kind },
       ...(kids.get(r.id) ?? []).flatMap((c) => rowsFor(c, depth + 1)),
@@ -31,12 +28,25 @@
     return out;
   });
 
+  function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
+    const out = new Map<string, T[]>();
+    for (const it of items) {
+      const k = key(it);
+      const list = out.get(k);
+      if (list) list.push(it);
+      else out.set(k, [it]);
+    }
+    return out;
+  }
+
   // scenes follow the graph: act, then the order given by the import / edges
   function sceneOrder(list: Summary[]): Summary[] {
     const pos = new Map(store.graph.nodes.map((n, i) => [n.id, i]));
+    const acts = new Map(store.graph.nodes.map((n) => [n.id, Number(n.act ?? 999)]));
     const depth = new Map<string, number>();
-    const preds = new Map<string, string[]>();
-    for (const e of store.graph.edges) preds.set(e.to, [...(preds.get(e.to) ?? []), e.from]);
+    const preds = new Map(
+      [...groupBy(store.graph.edges, (e) => e.to)].map(([to, es]) => [to, es.map((e) => e.from)]),
+    );
     const d = (id: string, seen = new Set<string>()): number => {
       if (depth.has(id)) return depth.get(id)!;
       if (seen.has(id)) return 0;
@@ -45,7 +55,7 @@
       depth.set(id, v);
       return v;
     };
-    const act = (id: string) => Number(store.graph.nodes.find((n) => n.id === id)?.act ?? 999);
+    const act = (id: string) => acts.get(id) ?? 999;
     return [...list].sort((a, b) => act(a.id) - act(b.id) || d(a.id) - d(b.id) || (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0));
   }
 

@@ -55,7 +55,7 @@ pub fn split_frontmatter(text: &str) -> Option<(&str, Range<usize>, usize)> {
 }
 
 /// Byte ranges of the file that are code (fenced blocks or inline spans),
-/// where links must not be recognized.
+/// where links must not be recognized. The ranges are sorted and disjoint.
 fn code_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut fence: Option<(char, usize, usize)> = None; // (char, len, start)
@@ -102,14 +102,30 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Whether byte `pos` falls in one of `code` (sorted, disjoint, as
+/// `code_ranges` returns them).
+fn in_code(code: &[Range<usize>], pos: usize) -> bool {
+    let i = code.partition_point(|r| r.end <= pos);
+    code.get(i).is_some_and(|r| r.contains(&pos))
+}
+
+/// Wikilinks and headings of a file, scanning its code only once.
+pub fn links_and_headings(text: &str) -> (Vec<Link>, Vec<Heading>) {
+    let code = code_ranges(text);
+    (links_in(text, &code), headings_in(text, &code))
+}
+
 /// All wikilinks in `text` outside code.
 pub fn links(text: &str) -> Vec<Link> {
-    let code = code_ranges(text);
+    links_in(text, &code_ranges(text))
+}
+
+fn links_in(text: &str, code: &[Range<usize>]) -> Vec<Link> {
     LINK_RE
         .captures_iter(text)
         .filter_map(|c| {
             let whole = c.get(0).unwrap();
-            if code.iter().any(|r| r.contains(&whole.start())) {
+            if in_code(code, whole.start()) {
                 return None;
             }
             let t = c.get(2).unwrap();
@@ -140,11 +156,14 @@ pub fn links(text: &str) -> Vec<Link> {
 
 /// ATX headings outside fenced code.
 pub fn headings(text: &str) -> Vec<Heading> {
-    let code = code_ranges(text);
+    headings_in(text, &code_ranges(text))
+}
+
+fn headings_in(text: &str, code: &[Range<usize>]) -> Vec<Heading> {
     let mut out = Vec::new();
     let mut pos = 0;
     for (i, line) in text.split_inclusive('\n').enumerate() {
-        if !code.iter().any(|r| r.contains(&pos)) {
+        if !in_code(code, pos) {
             let hashes = line.chars().take_while(|c| *c == '#').count();
             if (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t']) {
                 let t = line[hashes..].trim().trim_end_matches('#').trim();
@@ -326,6 +345,16 @@ mod tests {
         assert!(ls[1].embed);
         assert_eq!(ls[1].heading.as_deref(), Some("Rez"));
         assert_eq!(&t[ls[2].target_span.clone()], "police");
+    }
+
+    #[test]
+    fn code_lookup_between_and_after_spans() {
+        let t = "`a` [[x]] `b`\n```\n[[no]]\n```\n[[y]] ``c [[no2]]`` [[z]]\n~~~\n[[open]]";
+        let targets: Vec<_> = links(t).into_iter().map(|l| l.target).collect();
+        assert_eq!(targets, ["x", "y", "z"]);
+        let (ls, hs) = links_and_headings("# T\n[[a]]\n```\n# no\n```\n");
+        assert_eq!(ls.len(), 1);
+        assert_eq!(hs.len(), 1);
     }
 
     #[test]

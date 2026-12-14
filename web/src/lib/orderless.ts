@@ -6,6 +6,8 @@
 // Dispatchers (prefix or suffix): `!foo` must NOT match, `=foo` literal only,
 // `~foo` flex (the letters in order, anything between them).
 
+import { escapeHtml } from './dom';
+
 export type Range = [number, number];
 
 interface Component {
@@ -139,14 +141,13 @@ export function orderless<T extends Candidate>(query: string, items: T[], limit 
 
 /** `label` as HTML with the matched ranges wrapped in <mark>. */
 export function highlight(label: string, ranges: Range[]): string {
-  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   let out = '';
   let at = 0;
   for (const [a0, b] of ranges) {
     const a = Math.max(a0, at);
     if (b <= a) continue;
-    out += esc(label.slice(at, a)) + '<mark>' + esc(label.slice(a, b)) + '</mark>';
+    out += escapeHtml(label.slice(at, a)) + '<mark>' + escapeHtml(label.slice(a, b)) + '</mark>';
     at = b;
   }
-  return out + esc(label.slice(at));
+  return out + escapeHtml(label.slice(at));
 }

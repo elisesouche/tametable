@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tametable_core::{Config, Recents, Vault, VaultError, vault::Record};
+use tametable_core::config::is_vault;
+use tametable_core::vault::{Record, is_temp_file, trash_dir};
+use tametable_core::{Config, Recents, Vault, VaultError};
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
@@ -41,6 +43,16 @@ pub struct ServeOptions {
 
 struct ApiError(StatusCode, Value);
 
+impl ApiError {
+    fn new(status: StatusCode, msg: impl std::fmt::Display) -> Self {
+        ApiError(status, json!({ "error": msg.to_string() }))
+    }
+
+    fn bad_request(msg: impl std::fmt::Display) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, msg)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(self.1)).into_response()
@@ -49,23 +61,41 @@ impl IntoResponse for ApiError {
 
 impl From<VaultError> for ApiError {
     fn from(e: VaultError) -> Self {
-        let msg = e.to_string();
-        match e {
-            VaultError::NotFound(_) => ApiError(StatusCode::NOT_FOUND, json!({"error": msg})),
-            VaultError::Exists(_) => ApiError(StatusCode::CONFLICT, json!({"error": msg})),
-            VaultError::UnknownKind(_) | VaultError::InvalidId(_) => {
-                ApiError(StatusCode::BAD_REQUEST, json!({"error": msg}))
+        let status = match &e {
+            VaultError::NotFound(_) => StatusCode::NOT_FOUND,
+            VaultError::Exists(_) => StatusCode::CONFLICT,
+            VaultError::UnknownKind(_) | VaultError::InvalidId(_) => StatusCode::BAD_REQUEST,
+            VaultError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            VaultError::Conflict { current, hash } => {
+                return ApiError(
+                    StatusCode::CONFLICT,
+                    json!({"error": e.to_string(), "conflict": true, "text": current, "hash": hash}),
+                );
             }
-            VaultError::Conflict { current, hash } => ApiError(
-                StatusCode::CONFLICT,
-                json!({"error": msg, "conflict": true, "text": current, "hash": hash}),
-            ),
-            VaultError::Io(_) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({"error": msg})),
-        }
+        };
+        Self::new(status, e)
     }
 }
 
-type ApiResult<T> = Result<Json<T>, ApiError>;
+type ApiResult = Result<Response, ApiError>;
+
+/// A JSON reply, serialized right away: `body` may borrow from the vault,
+/// whose lock the handler still holds.
+fn reply(body: impl Serialize) -> ApiResult {
+    Ok(Json(body).into_response())
+}
+
+/// Run an API mutation under the write lock, then announce what it changed.
+async fn mutate<T>(
+    s: &AppState,
+    f: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+) -> Result<T, ApiError> {
+    let mut v = s.vault.write().await;
+    let before = hashes(&v);
+    let out = f(&mut v)?;
+    announce(s, &before, &v, None);
+    Ok(out)
+}
 
 /// Light entry for the finder and the record browser.
 #[derive(Serialize)]
@@ -93,26 +123,33 @@ fn summary(r: &Record) -> Summary<'_> {
     }
 }
 
+/// Id, title and kind of a record: what the map lists as related.
+#[derive(Serialize)]
+struct Brief<'a> {
+    id: &'a str,
+    title: &'a str,
+    kind: &'a str,
+}
+
 #[derive(Deserialize)]
 struct IdQuery {
     id: String,
 }
 
-async fn list_records(State(s): State<AppState>) -> Json<Value> {
+async fn list_records(State(s): State<AppState>) -> ApiResult {
     let v = s.vault.read().await;
-    Json(json!(v.records.values().map(summary).collect::<Vec<_>>()))
+    reply(v.records.values().map(summary).collect::<Vec<_>>())
 }
 
-async fn get_config(State(s): State<AppState>) -> Json<Value> {
-    let v = s.vault.read().await;
-    Json(json!(v.config))
+async fn get_config(State(s): State<AppState>) -> ApiResult {
+    reply(&s.vault.read().await.config)
 }
 
-async fn get_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
+async fn get_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult {
     let v = s.vault.read().await;
     let r = v.get(&q.id)?;
     let text = v.read(&q.id)?;
-    Ok(Json(json!({ "record": r, "text": text })))
+    reply(json!({ "record": r, "text": text }))
 }
 
 #[derive(Deserialize)]
@@ -121,14 +158,15 @@ struct PutBody {
     base_hash: Option<String>,
 }
 
+/// Editor saves. Not announced: the saving editor would race its own write.
 async fn put_record(
     State(s): State<AppState>,
     Query(q): Query<IdQuery>,
     Json(b): Json<PutBody>,
-) -> ApiResult<Value> {
+) -> ApiResult {
     let mut v = s.vault.write().await;
     let hash = v.write(&q.id, &b.text, b.base_hash.as_deref())?;
-    Ok(Json(json!({ "hash": hash, "record": v.get(&q.id)? })))
+    reply(json!({ "hash": hash, "record": v.get(&q.id)? }))
 }
 
 #[derive(Deserialize)]
@@ -140,29 +178,18 @@ struct CreateBody {
     body: String,
 }
 
-async fn create_record(State(s): State<AppState>, Json(b): Json<CreateBody>) -> ApiResult<Value> {
-    let mut v = s.vault.write().await;
-    let before = hashes(&v);
-    let id = match (&b.parent, &b.kind) {
-        (Some(p), _) => v.create_child(p, &b.title, &b.body)?,
-        (None, Some(k)) => v.create(k, &b.title, &b.body)?,
-        (None, None) => {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                json!({"error": "kind or parent required"}),
-            ));
-        }
+async fn create_record(State(s): State<AppState>, Json(b): Json<CreateBody>) -> ApiResult {
+    let id = match (b.parent.as_deref(), b.kind.as_deref()) {
+        (Some(p), _) => mutate(&s, |v| v.create_child(p, &b.title, &b.body)).await?,
+        (None, Some(k)) => mutate(&s, |v| v.create(k, &b.title, &b.body)).await?,
+        (None, None) => return Err(ApiError::bad_request("kind or parent required")),
     };
-    announce(&s, &before, &v, None);
-    Ok(Json(json!({ "id": id })))
+    reply(json!({ "id": id }))
 }
 
-async fn delete_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
-    let mut v = s.vault.write().await;
-    let before = hashes(&v);
-    v.delete(&q.id)?;
-    announce(&s, &before, &v, None);
-    Ok(Json(json!({ "ok": true })))
+async fn delete_record(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult {
+    mutate(&s, |v| v.delete(&q.id)).await?;
+    reply(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
@@ -171,12 +198,12 @@ struct RenameBody {
     new_id: String,
 }
 
-async fn rename_record(State(s): State<AppState>, Json(b): Json<RenameBody>) -> ApiResult<Value> {
+async fn rename_record(State(s): State<AppState>, Json(b): Json<RenameBody>) -> ApiResult {
     let mut v = s.vault.write().await;
     let before = hashes(&v);
     let (new_id, n) = v.rename(&b.id, &b.new_id)?;
     announce(&s, &before, &v, Some((&b.id, &new_id)));
-    Ok(Json(json!({ "rewrites": n, "id": new_id })))
+    reply(json!({ "rewrites": n, "id": new_id }))
 }
 
 #[derive(Deserialize)]
@@ -185,12 +212,9 @@ struct MoveBody {
     kind: String,
 }
 
-async fn move_record(State(s): State<AppState>, Json(b): Json<MoveBody>) -> ApiResult<Value> {
-    let mut v = s.vault.write().await;
-    let before = hashes(&v);
-    v.move_kind(&b.id, &b.kind)?;
-    announce(&s, &before, &v, None);
-    Ok(Json(json!({ "ok": true })))
+async fn move_record(State(s): State<AppState>, Json(b): Json<MoveBody>) -> ApiResult {
+    mutate(&s, |v| v.move_kind(&b.id, &b.kind)).await?;
+    reply(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
@@ -200,13 +224,10 @@ struct FieldBody {
     value: Option<Value>,
 }
 
-async fn set_field(State(s): State<AppState>, Json(b): Json<FieldBody>) -> ApiResult<Value> {
-    let mut v = s.vault.write().await;
-    let before = hashes(&v);
+async fn set_field(State(s): State<AppState>, Json(b): Json<FieldBody>) -> ApiResult {
     let value = b.value.filter(|x| !x.is_null());
-    let hash = v.set_field(&b.id, &b.key, value.as_ref())?;
-    announce(&s, &before, &v, None);
-    Ok(Json(json!({ "hash": hash })))
+    let hash = mutate(&s, |v| v.set_field(&b.id, &b.key, value.as_ref())).await?;
+    reply(json!({ "hash": hash }))
 }
 
 #[derive(Deserialize)]
@@ -215,41 +236,37 @@ struct AttachQuery {
     name: String,
 }
 
-async fn attach(
-    State(s): State<AppState>,
-    Query(q): Query<AttachQuery>,
-    body: Bytes,
-) -> ApiResult<Value> {
+async fn attach(State(s): State<AppState>, Query(q): Query<AttachQuery>, body: Bytes) -> ApiResult {
     let path = s.vault.write().await.attach(&q.id, &q.name, &body)?;
-    Ok(Json(json!({ "path": path })))
+    reply(json!({ "path": path }))
 }
 
-async fn backlinks(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult<Value> {
+async fn backlinks(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult {
     let v = s.vault.read().await;
     v.get(&q.id)?;
-    Ok(Json(json!(
+    reply(
         v.backlinks(&q.id)
             .into_iter()
             .map(summary)
-            .collect::<Vec<_>>()
-    )))
+            .collect::<Vec<_>>(),
+    )
 }
 
-async fn scene_graph(State(s): State<AppState>) -> Json<Value> {
-    Json(json!(s.vault.read().await.scene_graph()))
+async fn scene_graph(State(s): State<AppState>) -> ApiResult {
+    reply(s.vault.read().await.scene_graph())
 }
 
-async fn link_graph(State(s): State<AppState>) -> Json<Value> {
-    Json(json!({ "edges": s.vault.read().await.link_graph() }))
+async fn link_graph(State(s): State<AppState>) -> ApiResult {
+    reply(json!({ "edges": s.vault.read().await.link_graph() }))
 }
 
-async fn issues(State(s): State<AppState>) -> Json<Value> {
-    Json(json!(s.vault.read().await.issues))
+async fn issues(State(s): State<AppState>) -> ApiResult {
+    reply(&s.vault.read().await.issues)
 }
 
 /// Records with `geo: [lat, lon]` (places, and any other kind given a
 /// location) as GeoJSON, with the records referring to them.
-async fn places(State(s): State<AppState>) -> Json<Value> {
+async fn places(State(s): State<AppState>) -> ApiResult {
     let v = s.vault.read().await;
     let features: Vec<Value> = v
         .records
@@ -258,10 +275,14 @@ async fn places(State(s): State<AppState>) -> Json<Value> {
             let geo = r.fields.get("geo")?.as_array()?;
             let lat = geo.first()?.as_f64()?;
             let lon = geo.get(1)?.as_f64()?;
-            let related: Vec<Value> = v
+            let related: Vec<Brief> = v
                 .backlinks(&r.id)
                 .into_iter()
-                .map(|b| json!({"id": b.id, "title": b.title, "kind": b.kind}))
+                .map(|b| Brief {
+                    id: &b.id,
+                    title: &b.title,
+                    kind: &b.kind,
+                })
                 .collect();
             Some(json!({
                 "type": "Feature",
@@ -274,7 +295,7 @@ async fn places(State(s): State<AppState>) -> Json<Value> {
             }))
         })
         .collect();
-    Json(json!({ "type": "FeatureCollection", "features": features }))
+    reply(json!({ "type": "FeatureCollection", "features": features }))
 }
 
 #[derive(Deserialize)]
@@ -284,12 +305,12 @@ struct GeocodeQuery {
 }
 
 /// Address search (OpenStreetMap Nominatim): `{results: [{label, lat, lon, kind}]}`.
-async fn geocode_search(Query(q): Query<GeocodeQuery>) -> ApiResult<Value> {
+async fn geocode_search(Query(q): Query<GeocodeQuery>) -> ApiResult {
     let limit = q.limit.unwrap_or(6).clamp(1, 10);
-    match geocode::search(q.q, limit).await {
-        Ok(results) => Ok(Json(json!({ "results": results }))),
-        Err(e) => Err(ApiError(StatusCode::BAD_GATEWAY, json!({ "error": e }))),
-    }
+    let results = geocode::search(q.q, limit)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+    reply(json!({ "results": results }))
 }
 
 async fn ws(State(s): State<AppState>, up: WebSocketUpgrade) -> Response {
@@ -462,17 +483,14 @@ fn spawn_watcher(state: AppState, root: PathBuf) -> anyhow::Result<Box<dyn std::
         }
     })?;
     debouncer.watch(&root, RecursiveMode::Recursive)?;
-    let trash = root.join(".tametable/trash");
+    let trash = trash_dir(&root);
     tokio::spawn(async move {
         while let Some(events) = rx.recv().await {
             let events: Vec<notify_debouncer_full::DebouncedEvent> = events;
             let relevant = events.iter().any(|e| {
-                e.paths.iter().any(|p| {
-                    !p.starts_with(&trash)
-                        && !p
-                            .file_name()
-                            .is_some_and(|n| n.to_string_lossy().ends_with(".tametable-tmp"))
-                })
+                e.paths
+                    .iter()
+                    .any(|p| !p.starts_with(&trash) && !is_temp_file(p))
             });
             if !relevant {
                 continue;
@@ -513,12 +531,6 @@ fn vault_name(p: &std::path::Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-fn is_vault(p: &std::path::Path) -> bool {
-    p.join(tametable_core::config::CONFIG_DIR)
-        .join(tametable_core::config::CONFIG_FILE)
-        .is_file()
-}
-
 async fn list_vaults(State(s): State<AppState>) -> Json<Value> {
     let current = s.vault.read().await.root.clone();
     let recent: Vec<Value> = s
@@ -550,10 +562,9 @@ fn expand_home(p: &str) -> PathBuf {
     }
 }
 
-async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiResult<Value> {
-    let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, json!({"error": m}));
+async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiResult {
     if b.path.trim().is_empty() {
-        return Err(bad("empty path".into()));
+        return Err(ApiError::bad_request("empty path"));
     }
     let path = expand_home(b.path.trim());
     if !is_vault(&path) {
@@ -563,13 +574,13 @@ async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiRe
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(false);
         if !b.create {
-            return Err(bad(format!(
+            return Err(ApiError::bad_request(format!(
                 "{} is not a vault (no .tametable/config.toml)",
                 path.display()
             )));
         }
         if !empty {
-            return Err(bad(format!(
+            return Err(ApiError::bad_request(format!(
                 "{} is not empty and not a vault",
                 path.display()
             )));
@@ -578,17 +589,17 @@ async fn open_vault(State(s): State<AppState>, Json(b): Json<OpenBody>) -> ApiRe
             game: b.game.unwrap_or_else(|| "generic".into()),
             ..Config::default()
         };
-        Vault::init(&path, &config).map_err(|e| bad(e.to_string()))?;
+        Vault::init(&path, &config).map_err(ApiError::bad_request)?;
     }
-    let vault = Vault::open(&path).map_err(|e| bad(e.to_string()))?;
+    let vault = Vault::open(&path).map_err(ApiError::bad_request)?;
     let root = vault.root.clone();
-    let watcher = spawn_watcher(s.clone(), root.clone()).map_err(|e| bad(e.to_string()))?;
+    let watcher = spawn_watcher(s.clone(), root.clone()).map_err(ApiError::bad_request)?;
     *s.vault.write().await = vault;
     // Replacing the old watcher drops it, which stops its task.
     *s.watcher.lock().unwrap() = Some(watcher);
     s.recents.lock().unwrap().touch(&root);
     let _ = s.events.send(json!({"type": "vault"}).to_string());
-    Ok(Json(json!({"path": root})))
+    reply(json!({ "path": root }))
 }
 
 pub async fn serve(vault: Option<Vault>, opts: ServeOptions) -> anyhow::Result<()> {
@@ -606,9 +617,9 @@ pub async fn serve_on(
     let (events, _) = broadcast::channel(256);
     let mut recents = Recents::load(opts.recents_file);
     let vault = vault.unwrap_or_else(Vault::empty);
-    let root = vault.root.clone();
-    if !vault.is_placeholder() {
-        recents.touch(&root);
+    let root = (!vault.is_placeholder()).then(|| vault.root.clone());
+    if let Some(root) = &root {
+        recents.touch(root);
     }
     let state = AppState {
         vault: Arc::new(RwLock::new(vault)),
@@ -616,7 +627,7 @@ pub async fn serve_on(
         recents: Arc::new(std::sync::Mutex::new(recents)),
         watcher: Arc::new(std::sync::Mutex::new(None)),
     };
-    if !root.as_os_str().is_empty() {
+    if let Some(root) = root {
         let watcher = spawn_watcher(state.clone(), root)?;
         *state.watcher.lock().unwrap() = Some(watcher);
     }
