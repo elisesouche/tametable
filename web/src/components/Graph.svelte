@@ -315,10 +315,18 @@
   // only the graph is tracked: render() reads the current record and selection
   // too, and navigating must not relayout (it jumped the view on every click)
   $effect(() => { void store.graph; untrack(render); });
+  // select the record opened elsewhere, once (when it changes, or when its scene
+  // first shows up). Untracked: select() reads the selection, and re-running on
+  // it snapped hjkl back to the open scene; a graph refresh must not reset it either
+  let followed: string | null = null;
   $effect(() => {
     const id = store.current;
-    if (id && store.graph.nodes.some((n) => n.id === id)) select(id);
-    else highlight();
+    const inGraph = !!id && store.graph.nodes.some((n) => n.id === id);
+    untrack(() => {
+      if (inGraph && id !== followed) select(id);
+      else highlight();
+      followed = inGraph ? id : null;
+    });
   });
 </script>
 
