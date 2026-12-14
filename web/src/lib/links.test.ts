@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { joinPath, linkLabel, nextTarget, parseLinks, refId, relpath, resolve } from './links';
+import { excerpt, plainText, joinPath, linkLabel, nextTarget, parseLinks, refId, relpath, resolve } from './links';
 import type { Summary } from './types';
 
 const rec = (id: string, title: string, aliases: string[] = []): Summary => ({
@@ -64,5 +64,29 @@ describe('paths', () => {
     expect(relpath('scenes/police', 'handouts/x/a b.png')).toBe('../../handouts/x/a b.png');
     expect(joinPath('scenes/police', '../../handouts/x/a b.png')).toBe('handouts/x/a b.png');
     expect(joinPath('scenes', './police/plan.png')).toBe('scenes/police/plan.png');
+  });
+});
+
+describe('excerpt', () => {
+  const text = '---\ntitle: X\n---\n\nIntro.\n\n\n\nMore.\n\n## Lieu\nUn café.\n- a\n';
+  it('drops frontmatter and collapses blank runs', () => {
+    expect(excerpt(text)).toEqual(['Intro.', '', 'More.', '', '## Lieu', 'Un café.', '- a']);
+  });
+  it('starts at a heading, any case', () => {
+    expect(excerpt(text, 'lieu')).toEqual(['## Lieu', 'Un café.', '- a']);
+    expect(excerpt(text, 'nope')[0]).toBe('Intro.');
+  });
+  it('truncates', () => {
+    expect(excerpt(text, null, 2)).toEqual(['Intro.', '', '…']);
+    expect(excerpt('', null)).toEqual([]);
+  });
+});
+
+describe('plainText', () => {
+  it('shows links by label and drops markup', () => {
+    const recs = new Map([['fanilou', { id: 'fanilou', title: 'Damien Fanilou', aliases: [] } as unknown as Summary]]);
+    expect(plainText('Voir [[fanilou]], [[fanilou|lui]], ![[x.png]] **gras** [site](http://a)', recs)).toBe(
+      'Voir Damien Fanilou, lui,  gras site',
+    );
   });
 });

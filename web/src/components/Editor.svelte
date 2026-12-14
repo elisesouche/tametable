@@ -13,6 +13,7 @@
   import { dirname, isImage, relpath, resolve } from '../lib/links';
   import { store } from '../lib/store.svelte';
   import { refreshLinks, wikilinks } from '../lib/cm/wikilinks';
+  import { linkPreview } from '../lib/cm/preview';
   import { decor } from '../lib/cm/decor';
   import { highlight, theme } from '../lib/cm/theme';
   import { setVimHandlers, setupVim } from '../lib/cm/vimsetup';
@@ -69,6 +70,7 @@
     highlight,
     theme,
     wikilinks({ records: () => store.byId, follow }),
+    linkPreview(),
     decor(() => dirname(recordPath)),
     EditorView.updateListener.of((u) => {
       if (u.docChanged && loadedId) {

@@ -1,24 +1,46 @@
 <script lang="ts">
   import { api, fileUrl } from '../lib/api';
-  import { isImage } from '../lib/links';
+  import { isImage, plainText } from '../lib/links';
   import { store } from '../lib/store.svelte';
-  import type { Summary } from '../lib/types';
+  import type { Mention, Summary } from '../lib/types';
 
   let el: HTMLDivElement;
   let backlinks = $state<Summary[]>([]);
+  let mentions = $state<Mention[]>([]);
   const rec = $derived(store.currentRecord);
+  // the id alone: autosaves replace `rec` but change neither list
+  const id = $derived(rec?.id);
   const issues = $derived(
     store.issues.filter((i) => (i.type === 'broken-link' && i.from === rec?.id) || ('id' in i && i.id === rec?.id)),
   );
+  /** Mentions grouped by the record they are in. */
+  const mentionsBy = $derived.by(() => {
+    const by = new Map<string, Mention[]>();
+    for (const m of mentions) by.set(m.from, [...(by.get(m.from) ?? []), m]);
+    return by;
+  });
 
   $effect(() => {
-    const id = rec?.id;
+    const target = id;
     const _ = store.records; // refresh with the vault
-    if (!id) return;
-    api.backlinks(id).then((b) => {
-      if (store.currentRecord?.id === id) backlinks = b;
-    }).catch(() => (backlinks = []));
+    if (!target) return;
+    const current = () => store.currentRecord?.id === target;
+    api.backlinks(target).then((b) => current() && (backlinks = b)).catch(() => (backlinks = []));
+    api.mentions(target).then((m) => current() && (mentions = m)).catch(() => (mentions = []));
   });
+
+  /** Turn a mention into a link; the vault change message then refreshes both lists. */
+  async function linkMention(m: Mention) {
+    if (!id) return;
+    try {
+      await api.linkMention({ from: m.from, target: id, start: m.start, end: m.end });
+      mentions = mentions.filter((x) => x.from !== m.from);
+      store.notify(`Linked in ${store.byId.get(m.from)?.title ?? m.from}`);
+    } catch (e) {
+      store.notify(`Cannot link: ${(e as Error).message}`);
+      mentions = await api.mentions(id).catch(() => []);
+    }
+  }
 
   $effect(() => {
     store.focusers.backlinks = () => el?.focus();
@@ -33,6 +55,22 @@
         <button onclick={() => store.open(b.id)}>{b.title} <small>{store.kindLabel(b.kind)}</small></button>
       {:else}<p class="empty">None</p>{/each}
     </section>
+    {#if mentions.length}
+      <section class="wide">
+        <h3>Unlinked mentions <small>{mentions.length}</small></h3>
+        {#each mentionsBy as [from, ms] (from)}
+          <div class="mentions">
+            <button onclick={() => store.open(from)}>{store.byId.get(from)?.title ?? from}</button>
+            {#each ms as m (m.start)}
+              <div class="mention">
+                <span class="ctx" title="line {m.line}">{plainText(m.before, store.byId)}<mark>{m.text}</mark>{plainText(m.after, store.byId)}</span>
+                <button class="act" onclick={() => linkMention(m)} title="Turn this mention into a link">link</button>
+              </div>
+            {/each}
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#if rec.children.length}
       <section>
         <h3>Sub-notes <small>{rec.children.length}</small></h3>
@@ -84,4 +122,9 @@
   .thumbs img { height: 64px; border-radius: 3px; border: 1px solid var(--border); }
   .thumbs span { display: inline-block; padding: .2rem .4rem; border: 1px solid var(--border); border-radius: 3px; color: var(--link); }
   .bad { color: var(--error); margin: 0; }
+  .mentions { margin-bottom: .35rem; }
+  .mention { display: flex; gap: .5rem; align-items: baseline; padding-left: .75rem; }
+  .ctx { flex: 1; min-width: 0; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctx mark { background: var(--completion); color: var(--fg); }
+  button.act { display: inline; color: var(--accent); font-size: .75rem; }
 </style>

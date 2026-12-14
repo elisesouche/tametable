@@ -82,3 +82,15 @@ export interface LinkEdge {
   from: string;
   to: string;
 }
+
+/** A plain-text mention of a record that is not a link yet (`/api/mentions`). */
+export interface Mention {
+  from: string;
+  /** Byte range in `from`'s file: echo it back to link the mention. */
+  start: number;
+  end: number;
+  line: number;
+  before: string;
+  text: string;
+  after: string;
+}

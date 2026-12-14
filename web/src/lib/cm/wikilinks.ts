@@ -39,7 +39,7 @@ class LinkWidget extends WidgetType {
     const a = document.createElement('span');
     a.className = 'cm-wl' + (this.broken ? ' cm-wl-broken' : '') + (this.embed ? ' cm-wl-embed' : '');
     a.textContent = this.label;
-    a.title = this.broken ? `No record "${this.target}"` : this.target;
+    if (this.broken) a.title = `No record "${this.target}"`; // else the hover preview says it
     a.addEventListener('mousedown', (e) => {
       e.preventDefault();
       this.follow(this.target);

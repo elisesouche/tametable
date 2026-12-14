@@ -19,6 +19,16 @@ export const theme = EditorView.theme(
     '.cm-tooltip': { background: 'var(--bg-alt)', border: '1px solid var(--border)' },
     '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--completion)', color: 'var(--fg)' },
     '.cm-completionDetail': { color: 'var(--muted)', marginLeft: '1em', fontStyle: 'normal' },
+    // link previews (hover, or K)
+    '.tt-preview': {
+      maxWidth: '30rem', maxHeight: '20rem', overflow: 'hidden', padding: '.45rem .7rem',
+      fontSize: '13px', lineHeight: '1.45', color: 'var(--fg)',
+    },
+    '.tt-preview-head': { display: 'flex', gap: '.6em', alignItems: 'baseline', marginBottom: '.25rem' },
+    '.tt-preview-kind, .tt-preview-meta, .tt-preview-empty': { color: 'var(--muted)', fontSize: '12px' },
+    '.tt-preview-meta': { marginBottom: '.25rem' },
+    '.tt-preview-h': { fontWeight: '700', color: 'var(--h3)', marginTop: '.2rem' },
+    '.tt-preview-line': { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
     // org's "..." after a folded heading or item
     '.cm-foldPlaceholder': {
       background: 'none', border: 'none', color: 'var(--muted)', margin: '0 0 0 .3em', padding: '0', cursor: 'pointer',

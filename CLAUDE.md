@@ -130,9 +130,9 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Reloads.** Every mutation, and every watcher event, triggers a full `Vault::reload()`. That's fine at this scale (about 50 records). Optimize only if a vault gets large. A broken `config.toml` keeps the last good config and reports `Issue::ConfigError`.
 - **API.**
   - Ids contain `/`, so the API takes ids as **query parameters** (`/api/record?id=police/audition`), not path segments.
-  - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach}`; `GET /files/*` (raw vault files); `GET /ws`.
+  - Endpoints: `GET /api/records|config|graph/scenes|graph/links|places|issues|backlinks?id=|mentions?id=`; `GET|PUT|POST|DELETE /api/record`; `POST /api/record/{rename,move,field,attach,link-mention}`; `GET /files/*` (raw vault files); `GET /ws`.
 - **WebSocket.**
-  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field) broadcast their own diff (`announce`; handlers wrap the write in `mutate()`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
+  - The server pushes `{"type":"changed","changed":[ids],"deleted":[ids],"renamed"?:{old:new}}`. API mutations (create, delete, rename, move, field, link-mention) broadcast their own diff (`announce`; handlers wrap the write in `mutate()`), because they reload the vault themselves and the watcher event that follows finds nothing changed: without it, open editors never reload a record the API wrote. `PUT` (editor saves) does not announce, so the saving editor does not race its own write.
   - Clients may send `{"type":"focus","id"}`, which is re-broadcast. It is meant for an Emacs follow mode. The UI sends it but doesn't act on incoming ones yet.
 
 ## Frontend notes
@@ -165,6 +165,9 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - Tiles are OSM raster from `tile.openstreetmap.org` (fine for personal use).
   - StreetView is a link-out URL, so no API key is needed.
 - **Finders** (palette, `[[` completion) use `lib/orderless.ts` (unit-tested): Emacs orderless semantics, accent/case folding, `!` `=` `~` dispatchers. `fuzzysort` is no longer imported (still in package.json).
+- **Unlinked mentions** (`markdown::mentions`, `Vault::unlinked_mentions` / `link_mention`): title and aliases (≥ 3 chars), whole words, case- and accent-folded, outside frontmatter, code, wikilinks and link destinations; records that already link to the target are skipped. Mentions carry byte offsets; `link-mention` re-checks that the range is still a mention (else 409 conflict). Files are read on each request: fine at this scale.
+- **Link previews** (`cm/preview.ts`): a `hoverTooltip` plus a `K`-pinned tooltip (`StateField`, closed by any move, edit or `Esc`); records fetched through `api.record`, cached by hash. `links.ts` `excerpt` / `plainText` are the pure parts.
+- **Recent records** (`SPC ,`, `SPC f r`): `store.recent`, MRU, in localStorage per vault path (`tametable.recent:<path>`), remapped on renames.
 - **Commands:** `M-x` (any focus) and `SPC :` open `commandPalette()`, built from the same `commands()` list as which-key.
 - **Theme: Modus Operandi**, the user's Emacs theme (`doom-theme 'modus-operandi`, default palette). Colours are CSS variables in `app.css`, each commented with its Modus name; keep to that palette. Exceptions with literal hex values: the kind colours in `RecordGraph.svelte` and the map pins in `Map.svelte`. Fonts follow their Emacs config (JetBrainsMono Nerd Font; Latin Modern Sans, not installed, falls back).
 - **Graph:** Cytoscape + `cytoscape-elk`, a layered layout, top to bottom (`j/k` follow edges, `h/l` move along a row), with acts as compound nodes. Cytoscape's typings need `as cytoscape.NodeSingular` casts for `.position()`.

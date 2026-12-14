@@ -252,6 +252,23 @@ async fn backlinks(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiRe
     )
 }
 
+async fn mentions(State(s): State<AppState>, Query(q): Query<IdQuery>) -> ApiResult {
+    reply(s.vault.read().await.unlinked_mentions(&q.id)?)
+}
+
+#[derive(Deserialize)]
+struct LinkMentionBody {
+    from: String,
+    target: String,
+    start: usize,
+    end: usize,
+}
+
+async fn link_mention(State(s): State<AppState>, Json(b): Json<LinkMentionBody>) -> ApiResult {
+    let hash = mutate(&s, |v| v.link_mention(&b.from, &b.target, b.start, b.end)).await?;
+    reply(json!({ "hash": hash }))
+}
+
 async fn scene_graph(State(s): State<AppState>) -> ApiResult {
     reply(s.vault.read().await.scene_graph())
 }
@@ -351,7 +368,9 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/record/move", post(move_record))
         .route("/record/field", post(set_field))
         .route("/record/attach", post(attach))
+        .route("/record/link-mention", post(link_mention))
         .route("/backlinks", get(backlinks))
+        .route("/mentions", get(mentions))
         .route("/graph/scenes", get(scene_graph))
         .route("/graph/links", get(link_graph))
         .route("/places", get(places))

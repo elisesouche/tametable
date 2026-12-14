@@ -134,3 +134,46 @@ export function isImage(path: string): boolean {
 export function streetViewUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lon}`;
 }
+
+/**
+ * The start of a record's body, for a link preview: no frontmatter, from
+ * `heading` on if it is given and found, blank runs collapsed, at most
+ * `maxLines` lines or about `maxChars` characters (then a last `…` line).
+ */
+export function excerpt(text: string, heading: string | null = null, maxLines = 14, maxChars = 900): string[] {
+  const body = text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
+  let lines = body.split(/\r?\n/).filter((l, i, all) => l.trim() || (i > 0 && all[i - 1].trim()));
+  if (heading) {
+    const h = heading.trim().toLowerCase();
+    const at = lines.findIndex((l) => /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(l)?.[1].toLowerCase() === h);
+    if (at >= 0) lines = lines.slice(at);
+  }
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const out: string[] = [];
+  let chars = 0;
+  for (const l of lines) {
+    if (out.length >= maxLines || chars >= maxChars) {
+      out.push('…');
+      break;
+    }
+    out.push(l);
+    chars += l.length;
+  }
+  return out;
+}
+
+/** A line of Markdown as plain text: links shown by their label, images and bold markers dropped. */
+export function plainText(line: string, records: Map<string, Summary>): string {
+  let out = '';
+  let at = 0;
+  for (const l of parseLinks(line)) {
+    out += line.slice(at, l.from) + (l.embed ? '' : linkLabel(l, records));
+    at = l.to;
+  }
+  out += line.slice(at);
+  return out
+    .replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '')
+    .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2');
+}

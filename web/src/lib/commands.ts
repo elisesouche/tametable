@@ -3,6 +3,7 @@ import { api, ApiError } from './api';
 import { nextTarget, resolve, streetViewUrl } from './links';
 import * as outline from './cm/outline';
 import { isSide, isTab, setHashId, SIDES, store, TABS, type Panel, type PaletteItem } from './store.svelte';
+import type { Summary } from './types';
 
 export interface Command {
   keys: string; // e.g. "f f", after SPC
@@ -15,19 +16,28 @@ const KIND_KEYS: Record<string, string> = {
   item: 'i', session: 'e', note: 'n', handout: 'h',
 };
 
-function recordItems(kind?: string): PaletteItem[] {
-  return store.records
-    .filter((r) => !kind || r.kind === kind)
-    .map((r) => ({
-      label: r.title,
-      hint: r.parent ? `${store.kindLabel(r.kind)} › ${store.byId.get(r.parent)?.title ?? r.parent}` : store.kindLabel(r.kind),
-      search: [r.id, ...r.aliases].join(' '),
-      run: () => store.open(r.id),
-    }));
+function recordItem(r: Summary): PaletteItem {
+  return {
+    label: r.title,
+    hint: r.parent ? `${store.kindLabel(r.kind)} › ${store.byId.get(r.parent)?.title ?? r.parent}` : store.kindLabel(r.kind),
+    search: [r.id, ...r.aliases].join(' '),
+    run: () => store.open(r.id),
+  };
 }
 
 export function findRecord(kind?: string) {
-  store.pick(kind ? `Find ${store.kindLabel(kind).toLowerCase()}` : 'Find record', recordItems(kind));
+  const items = store.records.filter((r) => !kind || r.kind === kind).map(recordItem);
+  store.pick(kind ? `Find ${store.kindLabel(kind).toLowerCase()}` : 'Find record', items);
+}
+
+/** Records opened lately, most recent first; the first one is the previous record, like Doom's `SPC ,`. */
+export function recentRecords() {
+  const items = store.recent
+    .filter((id) => id !== store.current)
+    .map((id) => store.byId.get(id))
+    .filter((r): r is Summary => !!r)
+    .map(recordItem);
+  store.pick('Recent records', items);
 }
 
 async function guard(f: () => Promise<void>) {
@@ -380,6 +390,8 @@ export function commands(): Command[] {
   const cmds: Command[] = [
     { keys: 'SPC', label: 'Find record', run: () => findRecord() },
     { keys: '.', label: 'Find record', run: () => findRecord() },
+    { keys: ',', label: 'Recent records', run: recentRecords },
+    { keys: 'f r', label: 'Recent records', run: recentRecords },
     { keys: 'f f', label: 'Find record', run: () => findRecord() },
     { keys: ':', label: 'Run a command (M-x)', run: commandPalette },
     { keys: 'v v', label: 'Switch vault', run: switchVault },

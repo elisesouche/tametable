@@ -4,6 +4,7 @@ import type { EditorView } from '@codemirror/view';
 import { startLeader } from '../commands';
 import { store } from '../store.svelte';
 import { linkAt } from './wikilinks';
+import { previewAtCursor } from './preview';
 import { cycle, setupOutlineVim, toggleCheckbox } from './outline';
 
 let follow: (target: string) => void = () => {};
@@ -26,6 +27,9 @@ export function setupVim() {
     if (l) follow(l.target);
   });
   Vim.mapCommand('gd', 'action', 'ttFollow', {}, { context: 'normal' });
+  // K, like Doom's lookup: preview the link under the cursor
+  Vim.defineAction('ttPreview', (cm: CodeMirror) => void previewAtCursor(view(cm)));
+  Vim.mapCommand('K', 'action', 'ttPreview', {}, { context: 'normal' });
   Vim.defineAction('ttBack', () => store.goBack());
   Vim.defineAction('ttForward', () => store.goForward());
   Vim.mapCommand('<C-o>', 'action', 'ttBack', {}, { context: 'normal' });

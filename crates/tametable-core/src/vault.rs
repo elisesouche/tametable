@@ -115,6 +115,58 @@ pub struct SceneGraph {
     pub edges: Vec<SceneEdge>,
 }
 
+/// A plain-text mention of a record (its title or an alias) that is not a
+/// link, with the surrounding text of its line.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Mention {
+    /// The record whose text mentions the target.
+    pub from: String,
+    /// Byte range of the mention in `from`'s file.
+    pub start: usize,
+    pub end: usize,
+    /// 1-based line number.
+    pub line: usize,
+    pub before: String,
+    pub text: String,
+    pub after: String,
+}
+
+impl Mention {
+    const CONTEXT: usize = 60;
+
+    fn new(from: &str, file: &str, r: std::ops::Range<usize>) -> Self {
+        let line_start = file[..r.start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = file[r.end..].find('\n').map_or(file.len(), |i| r.end + i);
+        let before: Vec<char> = file[line_start..r.start].trim_start().chars().collect();
+        let before: String = before[before.len().saturating_sub(Self::CONTEXT)..]
+            .iter()
+            .collect();
+        Mention {
+            from: from.to_string(),
+            start: r.start,
+            end: r.end,
+            line: file[..r.start].matches('\n').count() + 1,
+            before,
+            text: file[r.clone()].to_string(),
+            after: file[r.end..line_end]
+                .trim_end()
+                .chars()
+                .take(Self::CONTEXT)
+                .collect(),
+        }
+    }
+}
+
+/// The names a record is mentioned by: its title and aliases, if at least 3
+/// characters long (shorter ones match too much plain text).
+fn mention_names(r: &Record) -> Vec<&str> {
+    std::iter::once(&r.title)
+        .chain(&r.aliases)
+        .map(|s| s.trim())
+        .filter(|s| s.chars().count() >= 3)
+        .collect()
+}
+
 /// A link between two records, for the record graph: body wikilinks and
 /// frontmatter refs alike, one edge per ordered pair, self-links dropped.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -505,6 +557,61 @@ impl Vault {
             .flatten()
             .filter_map(|from| self.records.get(from))
             .collect()
+    }
+
+    /// Plain-text mentions of `id` (title or alias) in records that don't
+    /// link to it yet, in id order. A record that already links once is left
+    /// out: only the first mention needs a link.
+    pub fn unlinked_mentions(&self, id: &str) -> Result<Vec<Mention>> {
+        let target = self.get(id)?;
+        let names = mention_names(target);
+        if names.is_empty() {
+            return Ok(vec![]);
+        }
+        let linking = self.index.backlinks.get(id);
+        let mut out = vec![];
+        for r in self.records.values() {
+            if r.id == id || linking.is_some_and(|l| l.contains(&r.id)) {
+                continue;
+            }
+            let Ok(text) = self.read(&r.id) else { continue };
+            out.extend(
+                markdown::mentions(&text, &names)
+                    .into_iter()
+                    .map(|m| Mention::new(&r.id, &text, m)),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Turn the mention of `target` at `start..end` of `from` into a link:
+    /// `[[id]]` if the text is the title, else `[[id|text]]`. Fails with
+    /// `Conflict` if that text is no longer a mention there.
+    pub fn link_mention(
+        &mut self,
+        from: &str,
+        target: &str,
+        start: usize,
+        end: usize,
+    ) -> Result<String> {
+        let t = self.get(target)?;
+        let (tid, title) = (t.id.clone(), t.title.clone());
+        let names = mention_names(t);
+        let text = self.read(from)?;
+        if !markdown::mentions(&text, &names).contains(&(start..end)) {
+            return Err(VaultError::Conflict {
+                hash: markdown::content_hash(&text),
+                current: text,
+            });
+        }
+        let shown = &text[start..end];
+        let link = if shown == title {
+            format!("[[{tid}]]")
+        } else {
+            format!("[[{tid}|{shown}]]")
+        };
+        let new = format!("{}{link}{}", &text[..start], &text[end..]);
+        self.write(from, &new, None)
     }
 
     pub fn scene_graph(&self) -> SceneGraph {

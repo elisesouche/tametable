@@ -90,6 +90,9 @@ class Store {
   currentRecord = $state<FullRecord | null>(null);
   back: string[] = [];
   forward: string[] = [];
+  /** Records opened, most recent first (`SPC ,`), remembered per vault. */
+  recent: string[] = [];
+  private recentKey = '';
 
   focused = $state<Panel>('editor');
   /** Left pane: everything but the editor, as tabs. Right: the editor over a toggleable panel. */
@@ -138,9 +141,16 @@ class Store {
   }
 
   async init() {
-    if (!(await api.vaults()).current) {
+    const { current } = await api.vaults();
+    if (!current) {
       this.noVault = true;
       return;
+    }
+    this.recentKey = `tametable.recent:${current}`;
+    try {
+      this.recent = JSON.parse(localStorage.getItem(this.recentKey) ?? '[]');
+    } catch {
+      this.recent = [];
     }
     this.config = await api.config();
     await this.refresh();
@@ -163,6 +173,12 @@ class Store {
     this.current = id;
     setHashId(id);
     this.send({ type: 'focus', id });
+    this.setRecent([id, ...this.recent.filter((r) => r !== id)]);
+  }
+
+  private setRecent(ids: string[]) {
+    this.recent = [...new Set(ids)].slice(0, 100);
+    if (this.recentKey) localStorage.setItem(this.recentKey, JSON.stringify(this.recent));
   }
 
   goBack() {
@@ -251,6 +267,7 @@ class Store {
     switch (msg.type) {
       case 'changed': {
         await this.refresh();
+        if (msg.renamed) this.setRecent(this.recent.map((id) => msg.renamed![id] ?? id));
         // the record shown was renamed (here or in another tab): follow it
         const renamedTo = this.current ? msg.renamed?.[this.current] : undefined;
         if (renamedTo && this.byId.has(renamedTo)) {

@@ -12,6 +12,10 @@ static LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(!?)\[\[([^\[\]|#\n]+)(?:#([^\[\]|\n]*))?(?:\|([^\[\]\n]*))?\]\]").unwrap()
 });
 static KEY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z_][\w-]*)\s*:").unwrap());
+/// Where a plain-text mention is not one: Markdown link destinations,
+/// `<autolinks>` and HTML tags, bare URLs.
+static NOT_TEXT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\]\([^)\n]*\)|<[^>\n]*>|https?://\S+").unwrap());
 
 /// A `[[target#heading|alias]]` link, with byte offsets into the whole file.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -179,6 +183,62 @@ fn headings_in(text: &str, code: &[Range<usize>]) -> Vec<Heading> {
     out
 }
 
+/// Case- and accent-insensitive comparison of two characters.
+fn same_char(a: char, b: char) -> bool {
+    let fold = |c: char| deunicode::deunicode_char(c).unwrap_or("").to_lowercase();
+    a == b || a.to_lowercase().eq(b.to_lowercase()) || fold(a) == fold(b)
+}
+
+/// Plain-text occurrences of any of `names` in a record file: whole words,
+/// case and accents ignored, outside the frontmatter, code, wikilinks and
+/// link destinations. Where names overlap, the longest wins. Returns sorted,
+/// disjoint byte ranges.
+pub fn mentions(text: &str, names: &[&str]) -> Vec<Range<usize>> {
+    let mut names: Vec<Vec<char>> = names
+        .iter()
+        .map(|n| n.trim().chars().collect::<Vec<_>>())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut skip = code_ranges(text);
+    if let Some((_, _, body)) = split_frontmatter(text) {
+        skip.push(0..body);
+    }
+    skip.extend(LINK_RE.find_iter(text).map(|m| m.range()));
+    skip.extend(NOT_TEXT_RE.find_iter(text).map(|m| m.range()));
+    let blocked = |r: &Range<usize>| skip.iter().any(|s| s.start < r.end && r.start < s.end);
+
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let at = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
+    let word = |i: usize| chars.get(i).is_some_and(|c| c.1.is_alphanumeric());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let hit = if i == 0 || !word(i - 1) {
+            names.iter().find_map(|n| {
+                let end = i + n.len();
+                let matches = end <= chars.len()
+                    && !word(end)
+                    && n.iter()
+                        .zip(&chars[i..end])
+                        .all(|(a, b)| same_char(*a, b.1));
+                let r = at(i)..at(end);
+                (matches && !blocked(&r)).then_some((end, r))
+            })
+        } else {
+            None
+        };
+        match hit {
+            Some((end, r)) => {
+                out.push(r);
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
 /// Turn a frontmatter value into a record id, accepting `id` or `[[id]]`.
 pub fn ref_id(s: &str) -> Option<String> {
     let s = s.trim();
@@ -334,6 +394,18 @@ pub fn content_hash(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_plain_mentions() {
+        let t = "---\ntitle: Théano\n---\nTheano arrive. [[theano|Théano]] `Théano`\n\
+                 Théanos ne compte pas; [x](théano.md) non plus.\n\
+                 La demeure De La Peyre, ou la demeure.\n";
+        let found: Vec<&str> = mentions(t, &["Théano", "La demeure De La Peyre", "la demeure"])
+            .into_iter()
+            .map(|r| &t[r])
+            .collect();
+        assert_eq!(found, ["Theano", "La demeure De La Peyre", "la demeure"]);
+    }
 
     #[test]
     fn parses_links_and_skips_code() {

@@ -222,3 +222,46 @@ fn broken_config_keeps_the_last_good_one() {
             .any(|i| matches!(i, Issue::ConfigError { .. }))
     );
 }
+
+#[test]
+fn unlinked_mentions_and_linking_them() {
+    let (d, mut v) = fixture();
+    let note = d.path().join("notes/rumeur.md");
+    std::fs::write(
+        &note,
+        "---\ntitle: Rumeur\n---\nOn a vu Theano au club.\nThéano Papadopoulou aussi.\n",
+    )
+    .unwrap();
+    v.reload().unwrap();
+    let m = v.unlinked_mentions("theano").unwrap();
+    // `encheres` already links to theano: only the new note shows
+    let found: Vec<_> = m
+        .iter()
+        .map(|m| (m.from.as_str(), m.text.as_str(), m.line))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("rumeur", "Theano", 4),
+            ("rumeur", "Théano Papadopoulou", 5)
+        ]
+    );
+    assert_eq!(
+        (m[0].before.as_str(), m[0].after.as_str()),
+        ("On a vu ", " au club.")
+    );
+
+    // stale offsets are refused
+    assert!(matches!(
+        v.link_mention("rumeur", "theano", m[0].start + 1, m[0].end),
+        Err(VaultError::Conflict { .. })
+    ));
+    v.link_mention("rumeur", "theano", m[1].start, m[1].end)
+        .unwrap();
+    v.link_mention("rumeur", "theano", m[0].start, m[0].end)
+        .unwrap();
+    let text = std::fs::read_to_string(&note).unwrap();
+    assert!(text.contains("On a vu [[theano|Theano]] au club.\n[[theano]] aussi."));
+    assert!(v.unlinked_mentions("theano").unwrap().is_empty());
+    assert!(v.backlinks("theano").iter().any(|r| r.id == "rumeur"));
+}

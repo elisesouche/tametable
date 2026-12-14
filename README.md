@@ -100,8 +100,10 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | Keys | |
 |---|---|
 | `SPC SPC`, `SPC f f` | find record (`SPC f s/p/c/j/n/e/h`: by kind) |
+| `SPC ,`, `SPC f r` | recent records, most recent first (`SPC , RET` goes back to the previous one) |
 | `M-x`, `SPC :` | run any command by name |
 | `gd`, click | follow link; `C-o` / `C-i` back / forward |
+| `K`, hover | preview a link: its title, kind and the start of its text (`ESC` or any move closes it) |
 | `[[` (insert) | link completion: `C-n` / `C-p` move, `TAB` or `RET` accepts, `ESC` closes and leaves insert mode |
 | `SPC n n`, `SPC n c`, `SPC n s` | new record, new sub-note, new scene after this one |
 | `SPC r l` | link this scene to a next scene |
@@ -115,8 +117,13 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | `SPC c i` | vault issues |
 
 The layout: the editor sits top right, with a toggleable panel under it
-(backlinks and outline, or the local graph); everything else is a tab of the
+(backlinks, unlinked mentions and outline, or the local graph); everything else is a tab of the
 left pane. Drag the dividers to resize; the layout is remembered.
+
+Unlinked mentions: the backlinks panel lists the plain-text occurrences of the
+record's title or aliases (3 characters or more; case and accents ignored) in
+records that don't link to it yet; `link` turns one into `[[id]]`, or
+`[[id|text]]` when the text differs from the title.
 
 The scene graph flows top to bottom: `j/k` follow edges, `h/l` within a row, `Enter` opens, `a` adds
 a scene after the selected one, `c` links the selected scene to another.
