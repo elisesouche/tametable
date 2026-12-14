@@ -172,7 +172,7 @@ The layout: the editor sits top right, with a toggleable panel under it
 (backlinks and outline, or the local graph); everything else is a tab of the
 left pane. Drag the dividers to resize; the layout is remembered.
 
-The scene graph: `h/l` follow edges, `j/k` within a column, `Enter` opens, `a` adds
+The scene graph flows top to bottom: `j/k` follow edges, `h/l` within a row, `Enter` opens, `a` adds
 a scene after the selected one, `c` links the selected scene to another.
 With the mouse, drag a scene onto another to link them, or onto empty space to
 create a scene after it. Click a link to delete it (`x`) or to insert a new scene

@@ -167,7 +167,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
 - **Finders** (palette, `[[` completion) use `lib/orderless.ts` (unit-tested): Emacs orderless semantics, accent/case folding, `!` `=` `~` dispatchers. `fuzzysort` is no longer imported (still in package.json).
 - **Commands:** `M-x` (any focus) and `SPC :` open `commandPalette()`, built from the same `commands()` list as which-key.
 - **Theme: Modus Operandi**, the user's Emacs theme (`doom-theme 'modus-operandi`, default palette). Colours are CSS variables in `app.css`, each commented with its Modus name; keep to that palette. Exceptions with literal hex values: the kind colours in `RecordGraph.svelte` and the map pins in `Map.svelte`. Fonts follow their Emacs config (JetBrainsMono Nerd Font; Latin Modern Sans, not installed, falls back).
-- **Graph:** Cytoscape + `cytoscape-elk`, a layered layout, left to right, with acts as compound nodes. Cytoscape's typings need `as cytoscape.NodeSingular` casts for `.position()`.
+- **Graph:** Cytoscape + `cytoscape-elk`, a layered layout, top to bottom (`j/k` follow edges, `h/l` move along a row), with acts as compound nodes. Cytoscape's typings need `as cytoscape.NodeSingular` casts for `.position()`.
   - Graph effects must track only the graph data and call `untrack(render)`: `render()` reads `store.current`, and re-rendering on navigation relaid the scene DAG out on every click (it jumped to a corner). Both graphs also skip relayout when their elements are unchanged (autosaves refresh the store).
 - **TypeScript is pinned to ^6.** v7 is the Go port, and svelte-check doesn't support it yet.
 

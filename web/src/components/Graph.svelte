@@ -71,10 +71,10 @@
       padding: 16,
       elk: {
         algorithm: 'layered',
-        'elk.direction': 'RIGHT',
+        'elk.direction': 'DOWN', // the story flows top to bottom
         'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-        'elk.layered.spacing.nodeNodeBetweenLayers': 40,
-        'elk.spacing.nodeNode': 14,
+        'elk.layered.spacing.nodeNodeBetweenLayers': 64, // room for the link labels
+        'elk.spacing.nodeNode': 24,
       },
     } as cytoscape.LayoutOptions);
     l.one('layoutstop', () => {
@@ -160,19 +160,20 @@
       pickLink(null);
     }
     const cur = selected ? cy.getElementById(selected) : null;
-    const byY = (c: cytoscape.NodeCollection) =>
-      (c.toArray() as cytoscape.NodeSingular[]).sort((a, b) => a.position('y') - b.position('y'));
-    const pick = (c: cytoscape.NodeCollection) => { const s = byY(c); if (s.length) select(s[0].id()); };
+    // the flow runs downwards: j/k follow the links, h/l move along a row
+    const byX = (c: cytoscape.NodeCollection) =>
+      (c.toArray() as cytoscape.NodeSingular[]).sort((a, b) => a.position('x') - b.position('x'));
+    const pick = (c: cytoscape.NodeCollection) => { const s = byX(c); if (s.length) select(s[0].id()); };
     switch (e.key) {
-      case 'l': cur ? pick(cur.outgoers('node')) : pick(scenes().roots()); break;
-      case 'h': if (cur) pick(cur.incomers('node')); break;
-      case 'j':
-      case 'k': {
+      case 'j': cur ? pick(cur.outgoers('node')) : pick(scenes().roots()); break;
+      case 'k': if (cur) pick(cur.incomers('node')); break;
+      case 'h':
+      case 'l': {
         if (!cur) { pick(scenes()); break; }
-        const x = cur.position('x');
-        const col = byY(scenes().filter((n) => Math.abs((n as cytoscape.NodeSingular).position('x') - x) < 30));
-        const i = col.findIndex((n) => n.id() === cur.id());
-        const next = col[(i + (e.key === 'j' ? 1 : -1) + col.length) % col.length];
+        const y = cur.position('y');
+        const row = byX(scenes().filter((n) => Math.abs((n as cytoscape.NodeSingular).position('y') - y) < 20));
+        const i = row.findIndex((n) => n.id() === cur.id());
+        const next = row[(i + (e.key === 'l' ? 1 : -1) + row.length) % row.length];
         if (next) select(next.id());
         break;
       }
@@ -340,7 +341,7 @@
   </div>
 {/if}
 {#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
-<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit · click a link: <kbd>i</kbd> insert scene, <kbd>x</kbd> unlink</p>
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>j k</kbd> follow links · <kbd>h l</kbd> along a row · <kbd>Enter</kbd> open · <kbd>f</kbd> fit · click a link: <kbd>i</kbd> insert scene, <kbd>x</kbd> unlink</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
