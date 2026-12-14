@@ -1,65 +1,10 @@
 #!/usr/bin/env bash
-# Launch Tametable: build what is stale, start the server, open the browser.
-#
-#   bin/tametable                 reopen the last vault
-#   bin/tametable <vault>         open (or switch to) this vault
-#   bin/tametable --port 7800     another port (default 7700)
-#   bin/tametable --no-open       don't launch the browser
-#
-# Inside the app, `SPC v v` switches vault. Symlink this file into your PATH
-# (e.g. ln -s "$PWD/bin/tametable" ~/.local/bin/tametable) to run it anywhere.
+# Shortcut for `just serve [vault] [port]`, usable from anywhere (symlink it
+# into your PATH). Enters the nix dev shell if needed. See the justfile for
+# the other tasks (desktop, dev, test, e2e…). NO_OPEN=1 skips the browser.
 set -euo pipefail
-
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-
-# Outside the dev shell, cargo and node are missing (NixOS): re-enter it.
-if ! command -v cargo >/dev/null || ! command -v pnpm >/dev/null; then
-  exec nix develop "$REPO" -c "$REPO/bin/tametable" "$@"
+if command -v just >/dev/null && command -v cargo >/dev/null; then
+  exec just --justfile "$REPO/justfile" --working-directory "$REPO" serve "$@"
 fi
-
-port=7700 open=1 vault=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --port) port="$2"; shift 2 ;;
-    --no-open) open=0; shift ;;
-    -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) vault="$1"; shift ;;
-  esac
-done
-url="http://127.0.0.1:$port"
-
-open_browser() { [ "$open" = 1 ] && { xdg-open "$url" >/dev/null 2>&1 || true; }; }
-
-# Already running: switch its vault if asked, then just show it.
-if curl -fs "$url/api/vaults" >/dev/null 2>&1; then
-  if [ -n "$vault" ]; then
-    curl -fsS -X POST "$url/api/vault/open" -H 'content-type: application/json' \
-      --data "$(printf '{"path":"%s"}' "$(readlink -f "$vault")")" >/dev/null
-  fi
-  echo "Tametable already running on $url"
-  open_browser
-  exit 0
-fi
-
-cd "$REPO"
-if [ ! -d web/node_modules ]; then
-  pnpm --dir web install
-fi
-if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/index.html web/package.json -newer web/dist/index.html -print -quit 2>/dev/null)" ]; then
-  echo "Building the UI…"
-  pnpm --dir web build
-fi
-cargo build --release -q -p tametable-cli
-
-args=(serve --port "$port")
-[ -n "$vault" ] && args+=("$(readlink -f "$vault")")
-
-# Open the browser once the server answers.
-(
-  for _ in $(seq 1 100); do
-    curl -fs "$url/api/vaults" >/dev/null 2>&1 && { open_browser; exit 0; }
-    sleep 0.1
-  done
-) &
-
-exec "$REPO/target/release/tametable" "${args[@]}"
+exec nix develop "$REPO" -c just --justfile "$REPO/justfile" --working-directory "$REPO" serve "$@"
