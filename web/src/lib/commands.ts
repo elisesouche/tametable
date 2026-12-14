@@ -287,14 +287,23 @@ export function connectScene(from = store.current) {
       .map((r) => ({
         label: r.title,
         hint: r.id,
-        run: () =>
-          guard(async () => {
-            await addNext(from, r.id);
-            await store.refresh();
-            store.notify(`${fromTitle} → ${r.title}`);
-          }),
+        run: () => linkScenes(from, r.id),
       })),
   );
+}
+
+/** Add `next: to` on scene `from` (the scene graph's drag-to-link, and `c`). */
+export function linkScenes(from: string, to: string) {
+  if (!isScene(from) || !isScene(to) || from === to) return;
+  const title = (id: string) => store.byId.get(id)?.title ?? id;
+  if (store.graph.edges.some((e) => e.from === from && e.to === to)) {
+    return store.notify(`${title(from)} → ${title(to)} already exists`);
+  }
+  return guard(async () => {
+    await addNext(from, to);
+    await store.refresh();
+    store.notify(`${title(from)} → ${title(to)}`);
+  });
 }
 
 // ------------------------------------------------------------ M-x

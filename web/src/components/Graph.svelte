@@ -4,7 +4,7 @@
   import elk from 'cytoscape-elk';
   import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
-  import { connectScene, newScene } from '../lib/commands';
+  import { connectScene, linkScenes, newScene } from '../lib/commands';
 
   cytoscape.use(elk);
 
@@ -119,7 +119,7 @@
   }
 
   function scenes() {
-    return cy.nodes().not('.act') as cytoscape.NodeCollection;
+    return cy.nodes().not('.act, .ghost') as cytoscape.NodeCollection;
   }
 
   function onKey(e: KeyboardEvent) {
@@ -150,11 +150,56 @@
     e.preventDefault();
   }
 
+  const GHOST = 'ghost:target';
+  const isScene = (n: cytoscape.NodeSingular) => !n.hasClass('act') && !n.hasClass('ghost');
+
+  /** Drag from a scene onto another to add a `next` link (a dashed arrow follows the pointer). */
+  function linkByDragging() {
+    let from: string | null = null;
+    let over: string | null = null;
+    const end = () => {
+      cy.remove(cy.getElementById(GHOST)); // and its edge
+      cy.nodes('.target').removeClass('target');
+      cy.userPanningEnabled(true);
+      from = over = null;
+    };
+    cy.on('tapstart', 'node', (e) => {
+      if (!isScene(e.target)) return;
+      from = e.target.id();
+      cy.userPanningEnabled(false); // dragging on a node pans the view otherwise
+    });
+    cy.on('tapdrag', (e) => {
+      if (!from) return;
+      const ghost = cy.getElementById(GHOST);
+      if (ghost.nonempty()) return void ghost.position(e.position);
+      cy.add([
+        { group: 'nodes', data: { id: GHOST }, position: { ...e.position }, classes: 'ghost' },
+        { group: 'edges', data: { id: `${GHOST}:edge`, source: from, target: GHOST, label: '' }, classes: 'ghost' },
+      ]);
+    });
+    cy.on('tapdragover', 'node', (e) => {
+      if (!from || !isScene(e.target) || e.target.id() === from) return;
+      over = e.target.id();
+      e.target.addClass('target');
+    });
+    cy.on('tapdragout', 'node', (e) => {
+      if (e.target.id() === over) over = null;
+      e.target.removeClass('target');
+    });
+    cy.on('tapend', () => {
+      const [a, b] = [from, over];
+      end();
+      if (a && b) void linkScenes(a, b);
+    });
+  }
+
   onMount(() => {
     cy = cytoscape({
       container: host,
       wheelSensitivity: 0.3,
       boxSelectionEnabled: false,
+      // positions come from the layout and are not kept: dragging a scene links it instead
+      autoungrabify: true,
       style: [
         { selector: 'node', style: {
           label: 'data(label)', 'font-size': 11, color: cssVar('--fg'), 'text-wrap': 'wrap', 'text-max-width': '110px',
@@ -173,6 +218,11 @@
           'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: cssVar('--muted'),
           'text-background-color': cssVar('--bg'), 'text-background-opacity': 1, 'text-background-padding': '2px',
         } },
+        { selector: 'node.ghost', style: { width: 1, height: 1, opacity: 0, label: '', events: 'no' } },
+        { selector: 'edge.ghost', style: {
+          'line-style': 'dashed', 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), events: 'no',
+        } },
+        { selector: 'node.target', style: { 'border-color': cssVar('--accent'), 'border-width': 2.5, 'underlay-color': cssVar('--accent'), 'underlay-opacity': 0.25, 'underlay-padding': 5 } },
       ],
     });
     // cytoscape's mousedown blurs the focused element (and cancels the default focus):
@@ -184,6 +234,7 @@
       select(n.id());
       store.open(n.id());
     });
+    linkByDragging();
     store.focusers.scenes = () => host.focus();
     // laid out while hidden (0×0): fit once the tab shows
     let wasHidden = host.clientWidth === 0;
@@ -210,7 +261,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="graph" tabindex="-1" bind:this={host} onkeydown={onKey} onfocus={() => (store.focused = 'scenes')} role="application" aria-label="Scene graph"></div>
 {#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
-<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> link to a scene · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
