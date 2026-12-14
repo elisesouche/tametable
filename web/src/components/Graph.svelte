@@ -13,10 +13,32 @@
   let selected = $state<string | null>(null);
   /** Elements of the last layout: autosaves refresh the graph, relayout only on a real change. */
   let shape = '';
+  /** A layout is scheduled or running: node positions are stale until it lands. */
+  let laying = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Node to bring into view once the pending layout lands. */
+  let reveal: string | null = null;
+  /** Last selected node that had a real position: it stays put on screen across relayouts. */
+  let anchor: string | null = null;
 
-
+  /**
+   * Relayout when the graph's shape changed. One edit can refresh the graph several
+   * times in a row (creating a scene after another: create, `next`, `act`), so
+   * relayouts are coalesced; only the very first one fits the view.
+   */
   function render() {
     if (!cy) return;
+    const els = elements();
+    const next = JSON.stringify(els);
+    if (next === shape) return;
+    shape = next;
+    clearTimeout(timer);
+    if (cy.nodes().empty()) return layout(els);
+    laying = true;
+    timer = setTimeout(() => layout(els), 40);
+  }
+
+  function elements(): cytoscape.ElementDefinition[] {
     const g = store.graph;
     const acts = [...new Set(g.nodes.map((n) => (n.act == null ? null : String(n.act))))];
     const els: cytoscape.ElementDefinition[] = [];
@@ -28,15 +50,22 @@
       });
     }
     for (const e of g.edges) els.push({ data: { id: `${e.from}->${e.to}`, source: e.from, target: e.to, label: e.label ?? '' } });
-    const next = JSON.stringify(els);
-    if (next === shape) return;
-    shape = next;
+    return els;
+  }
+
+  function layout(els: cytoscape.ElementDefinition[]) {
+    laying = true;
+    const first = cy.nodes().empty();
+    // the anchor's screen position before the relayout, to pan it back there after
+    const a = [selected, anchor].map((id) => (id ? cy.getElementById(id) : null)).find((n) => n?.nonempty());
+    const before = a ? { ...a.renderedPosition() } : null;
+    cy.stop(true);
     cy.elements().remove();
     cy.add(els);
-    cy.layout({
+    const l = cy.layout({
       name: 'elk',
       nodeDimensionsIncludeLabels: true,
-      fit: true,
+      fit: first,
       padding: 16,
       elk: {
         algorithm: 'layered',
@@ -45,7 +74,20 @@
         'elk.layered.spacing.nodeNodeBetweenLayers': 40,
         'elk.spacing.nodeNode': 14,
       },
-    } as cytoscape.LayoutOptions).run();
+    } as cytoscape.LayoutOptions);
+    l.one('layoutstop', () => {
+      const n = a ? cy.getElementById(a.id()) : null;
+      if (before && n?.nonempty()) {
+        const p = n.renderedPosition();
+        cy.panBy({ x: before.x - p.x, y: before.y - p.y });
+      }
+      laying = false;
+      highlight();
+      const id = reveal;
+      reveal = null;
+      if (id) show(id);
+    });
+    l.run();
     highlight();
   }
 
@@ -60,9 +102,20 @@
     if (!id) return;
     selected = id;
     highlight();
+    if (laying) reveal = id; // its position is not known yet
+    else show(id);
+  }
+
+  /** Center on `id` if it is out of view. */
+  function show(id: string) {
     const n = cy.getElementById(id);
+    if (n.empty()) return;
+    anchor = id;
     const bb = n.renderedBoundingBox();
-    if (bb.x1 < 0 || bb.y1 < 0 || bb.x2 > cy.width() || bb.y2 > cy.height()) cy.animate({ center: { eles: n }, duration: 150 });
+    if (bb.x1 < 0 || bb.y1 < 0 || bb.x2 > cy.width() || bb.y2 > cy.height()) {
+      cy.stop(true);
+      cy.animate({ center: { eles: n }, duration: 150 });
+    }
   }
 
   function scenes() {
@@ -141,7 +194,7 @@
     });
     ro.observe(host);
     render();
-    return () => { ro.disconnect(); cy.destroy(); };
+    return () => { clearTimeout(timer); ro.disconnect(); cy.destroy(); };
   });
 
   // only the graph is tracked: render() reads the current record and selection
