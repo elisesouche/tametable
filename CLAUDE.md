@@ -6,8 +6,9 @@ scene DAG, a map and fuzzy finders. The README holds the user's original
 requirements and the usage docs. The approved plan is in
 `~/.claude/plans/plan-this-project-zesty-flask-of-c6d05869-9e5f-46f4-866f-3444f8d72224.md`.
 
-**Status (2026-12-13):** milestone 1 is done and verified (core, server, UI). Nothing is committed yet: the files are staged, and the user
-commits when they want to.
+**Status (2026-12-14):** milestone 1 is done and verified (core, server, UI), plus QoL work since (outline editing, desktop app,
+recent records, link previews, unlinked mentions). Work lands on `master`; the user decides when to commit and push.
+Next under discussion: a session journal (`SPC n j`) and a campaign status (e.g. Nephilim's effet RK).
 
 ## Product decisions (made with the user; don't reopen them)
 
