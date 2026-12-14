@@ -153,23 +153,33 @@
   const GHOST = 'ghost:target';
   const isScene = (n: cytoscape.NodeSingular) => !n.hasClass('act') && !n.hasClass('ghost');
 
-  /** Drag from a scene onto another to add a `next` link (a dashed arrow follows the pointer). */
+  /**
+   * Drag from a scene onto another to add a `next` link, or onto empty space
+   * to create a scene after it (a dashed arrow follows the pointer).
+   */
   function linkByDragging() {
     let from: string | null = null;
     let over: string | null = null;
+    /** Where the drag started (rendered), and whether it went far enough to mean it. */
+    let start = { x: 0, y: 0 };
+    let far = false;
+    const removeGhost = () => cy.remove(cy.getElementById(GHOST)); // and its edge
     const end = () => {
-      cy.remove(cy.getElementById(GHOST)); // and its edge
       cy.nodes('.target').removeClass('target');
       cy.userPanningEnabled(true);
       from = over = null;
+      far = false;
     };
     cy.on('tapstart', 'node', (e) => {
       if (!isScene(e.target)) return;
+      removeGhost(); // left over from a drop whose title prompt is still open
       from = e.target.id();
+      start = { ...e.renderedPosition };
       cy.userPanningEnabled(false); // dragging on a node pans the view otherwise
     });
     cy.on('tapdrag', (e) => {
       if (!from) return;
+      far ||= Math.hypot(e.renderedPosition.x - start.x, e.renderedPosition.y - start.y) > 20;
       const ghost = cy.getElementById(GHOST);
       if (ghost.nonempty()) return void ghost.position(e.position);
       cy.add([
@@ -186,10 +196,20 @@
       if (e.target.id() === over) over = null;
       e.target.removeClass('target');
     });
-    cy.on('tapend', () => {
-      const [a, b] = [from, over];
+    cy.on('tapend', (e) => {
+      const [a, b, meant] = [from, over, far];
       end();
-      if (a && b) void linkScenes(a, b);
+      if (!a) return;
+      if (b) {
+        removeGhost();
+        return void linkScenes(a, b);
+      }
+      const bb = cy.getElementById(a).boundingBox();
+      const p = e.position;
+      const onSource = p.x >= bb.x1 && p.x <= bb.x2 && p.y >= bb.y1 && p.y <= bb.y2;
+      if (!meant || onSource) return void removeGhost();
+      // dropped on empty space (or an act's box): a new scene after `a`; the arrow stays while the title is asked
+      void newScene(a).finally(removeGhost);
     });
   }
 
@@ -261,7 +281,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="graph" tabindex="-1" bind:this={host} onkeydown={onKey} onfocus={() => (store.focused = 'scenes')} role="application" aria-label="Scene graph"></div>
 {#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
-<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>h j k l</kbd> move · <kbd>Enter</kbd> open · <kbd>f</kbd> fit</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
