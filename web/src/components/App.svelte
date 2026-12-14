@@ -108,7 +108,7 @@
     <span class="game">{store.config?.game ?? ''}</span>
     <span>{store.records.length} records</span>
     {#if store.issues.length}<button class="issues" onclick={showIssues}>{store.issues.length} issue(s)</button>{/if}
-    <span class="hint"><kbd>SPC</kbd> commands · <kbd>SPC SPC</kbd> find · <kbd>gd</kbd> follow · <kbd>C-o</kbd> back · <kbd>SPC [ ]</kbd> tabs</span>
+    <span class="hint"><kbd>SPC</kbd> commands · <kbd>SPC SPC</kbd> find · <kbd>gd</kbd> follow · <kbd>C-o</kbd> <kbd>C-i</kbd> back/forward · <kbd>SPC [ ]</kbd> tabs</span>
   </footer>
   <Palette />
   <WhichKey />
