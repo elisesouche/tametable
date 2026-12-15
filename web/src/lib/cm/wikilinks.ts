@@ -5,13 +5,16 @@ import {
   autocompletion,
   closeCompletion,
   moveCompletionSelection,
+  startCompletion,
+  type Completion,
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
 import { Prec, RangeSetBuilder, StateEffect, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { api } from '../api';
 import { orderless } from '../orderless';
-import { bookTarget, linkLabel, parseLinks, resolve, type ParsedLink } from '../links';
+import { BOOK_PREFIX, bookTarget, linkLabel, locLabel, parseLinks, resolve, type ParsedLink } from '../links';
 import type { Book, Summary } from '../types';
 
 export interface WikilinkOptions {
@@ -112,34 +115,96 @@ export function linkAt(view: EditorView, pos = view.state.selection.main.head): 
   return parseLinks(line.text, line.from).find((l) => pos >= l.from && pos <= l.to);
 }
 
+/** The locator part of a citation being typed: `[[book:<id>#…`. */
+const LOC_RE = /\[\[book:([^\]|#\n]+)#([^\]|\n]*)$/;
+
+/** Completes the locator: a typed page, TOC entries, full-text hits. */
+async function bookLocs(opts: WikilinkOptions, ctx: CompletionContext): Promise<CompletionResult | null> {
+  const m = ctx.matchBefore(LOC_RE);
+  if (!m) return null;
+  const [, id, query] = LOC_RE.exec(m.text)!;
+  const book = opts.books().get(id.trim());
+  if (!book) return null;
+  const from = m.to - query.length;
+  const close = ctx.state.sliceDoc(ctx.pos, ctx.pos + 2) === ']]' ? '' : ']]';
+  const options: Completion[] = [];
+  const seen = new Set<string>();
+  const add = (loc: string, label: string, detail: string) => {
+    if (seen.has(loc)) return;
+    seen.add(loc);
+    options.push({
+      label,
+      detail,
+      boost: -options.length,
+      apply: (view, _c, f, t) => {
+        const insert = loc + close;
+        view.dispatch({ changes: { from: f, to: t, insert }, selection: { anchor: f + insert.length + (close ? 0 : 2) } });
+      },
+    });
+  };
+  const q = query.trim();
+  const isPage = /^\d+$/.test(q);
+  // A typed number is the printed page; the citation holds the PDF page.
+  if (isPage && book.pdf) add(String(Number(q) + book.page_offset), 'p. ' + q, 'page');
+  try {
+    const { toc } = await api.toc(book.id);
+    const ranked = q ? orderless(q, toc.map((e) => ({ label: e.title, e })), 30).map((x) => x.item.e) : toc.slice(0, 30);
+    for (const e of ranked) add(e.start, e.title, locLabel(e.start, book.page_offset));
+    if (q.length >= 3 && !isPage) {
+      for (const h of await api.searchBooks(q, { book: book.id, limit: 12 })) {
+        if (h.loc) add(h.loc, h.title || h.label, h.label);
+      }
+    }
+  } catch {
+    // no index or no TOC: only a typed page is offered
+  }
+  if (ctx.aborted || !options.length) return null;
+  return { from, filter: false, options };
+}
+
 function completion(opts: WikilinkOptions) {
-  return (ctx: CompletionContext): CompletionResult | null => {
+  return (ctx: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
+    const line = ctx.state.doc.lineAt(ctx.pos);
+    if (LOC_RE.test(line.text.slice(0, ctx.pos - line.from))) return bookLocs(opts, ctx);
     const m = ctx.matchBefore(/\[\[[^[\]|#\n]*$/);
     if (!m) return null;
     const query = m.text.slice(2);
     const from = m.from + 2;
-    const after = ctx.state.sliceDoc(ctx.pos, ctx.pos + 2);
-    const close = after === ']]' ? '' : ']]';
+    const close = ctx.state.sliceDoc(ctx.pos, ctx.pos + 2) === ']]' ? '' : ']]';
     const all = [...opts.records().values()];
     const ranked = query
       ? orderless(query, all.map((r) => ({ label: r.title, search: [r.id, ...r.aliases].join(' '), r })), 40).map((x) => x.item.r)
       : all.slice(0, 40);
-    return {
-      from,
-      filter: false,
-      options: ranked.map((r, i) => ({
-        label: r.title,
-        detail: r.kind,
-        boost: -i,
-        apply: (view, _c, f, t) => {
-          const insert = r.id + close;
-          view.dispatch({
-            changes: { from: f, to: t, insert },
-            selection: { anchor: f + insert.length + (close ? 0 : 2) },
-          });
-        },
-      })),
-    };
+    const records: Completion[] = ranked.map((r, i) => ({
+      label: r.title,
+      detail: r.kind,
+      boost: -i,
+      apply: (view, _c, f, t) => {
+        const insert = r.id + close;
+        view.dispatch({ changes: { from: f, to: t, insert }, selection: { anchor: f + insert.length + (close ? 0 : 2) } });
+      },
+    }));
+    // Books: picking one writes `book:<id>#` and reopens the popup for the locator.
+    const explicit = query.startsWith(BOOK_PREFIX);
+    const bq = explicit ? query.slice(BOOK_PREFIX.length) : query;
+    const books = [...opts.books().values()];
+    const rankedBooks =
+      explicit && !bq
+        ? books
+        : bq
+          ? orderless(bq, books.map((b) => ({ label: b.title, search: b.id, b })), 15).map((x) => x.item.b)
+          : [];
+    const bookOpts: Completion[] = rankedBooks.map((b, i) => ({
+      label: b.title,
+      detail: 'book',
+      boost: -i - (explicit ? 0 : 50),
+      apply: (view, _c, f, t) => {
+        const insert = BOOK_PREFIX + b.id + '#';
+        view.dispatch({ changes: { from: f, to: t, insert }, selection: { anchor: f + insert.length } });
+        setTimeout(() => startCompletion(view));
+      },
+    }));
+    return { from, filter: false, options: explicit ? bookOpts : [...records, ...bookOpts] };
   };
 }
 
