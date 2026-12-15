@@ -32,7 +32,7 @@ pub fn is_temp_file(path: &Path) -> bool {
 pub struct Ref {
     pub key: String,
     pub target: String,
-    pub label: Option<String>,
+    pub condition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,7 +127,7 @@ pub struct SceneNode {
 pub struct SceneEdge {
     pub from: String,
     pub to: String,
-    pub label: Option<String>,
+    pub condition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -511,7 +511,7 @@ impl Vault {
                             refs.push(Ref {
                                 key: key.clone(),
                                 target: t,
-                                label: None,
+                                condition: None,
                             });
                         }
                     }
@@ -521,11 +521,11 @@ impl Vault {
                             .and_then(|x| x.as_str())
                             .and_then(markdown::ref_id)
                         {
-                            let label = o.get("label").and_then(|x| x.as_str()).map(String::from);
+                            let condition = o.get("if").and_then(|x| x.as_str()).map(String::from);
                             refs.push(Ref {
                                 key: key.clone(),
                                 target: t,
-                                label,
+                                condition,
                             });
                         }
                     }
@@ -667,7 +667,7 @@ impl Vault {
                     g.edges.push(SceneEdge {
                         from: r.id.clone(),
                         to: t.id.clone(),
-                        label: x.label.clone(),
+                        condition: x.condition.clone(),
                     });
                 }
             }

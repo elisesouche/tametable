@@ -86,7 +86,7 @@ export function refId(value: string): string | null {
   return s || null;
 }
 
-/** The target of a `next` entry: a ref value, or `{to, label}`. */
+/** The target of a `next` entry: a ref value, or `{to, if}`. */
 export function nextTarget(entry: unknown): string | null {
   const v = entry && typeof entry === 'object' ? (entry as { to?: unknown }).to : entry;
   return typeof v === 'string' ? refId(v) : null;

@@ -79,7 +79,7 @@ fn scene_graph_and_issues() {
             .iter()
             .find(|e| e.to == "club")
             .unwrap()
-            .label
+            .condition
             .as_deref(),
         Some("si les PJ suivent les néonazis")
     );

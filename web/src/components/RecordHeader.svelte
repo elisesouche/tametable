@@ -11,7 +11,7 @@
     for (const r of rec?.refs ?? []) {
       const t = resolve(r.target, store.byId);
       const list = m.get(r.key) ?? [];
-      list.push({ id: t?.id ?? null, target: r.target, title: t?.title ?? r.target, label: r.label });
+      list.push({ id: t?.id ?? null, target: r.target, title: t?.title ?? r.target, label: r.condition });
       m.set(r.key, list);
     }
     return m;

@@ -161,7 +161,7 @@ impl Tools {
             "refs": r.refs.iter().map(|x| {
                 let mut o = brief(&x.target);
                 o["key"] = json!(x.key);
-                if let Some(l) = &x.label { o["label"] = json!(l); }
+                if let Some(c) = &x.condition { o["condition"] = json!(c); }
                 o
             }).collect::<Vec<_>>(),
             "links": links,
@@ -379,7 +379,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The scene graph: scenes (id, title, act, status) and the labelled `next` edges between them (the possible orders of play)."
+        description = "The scene graph: scenes (id, title, act, status) and the `next` edges (a `condition` marks a conditional one) between them (the possible orders of play)."
     )]
     async fn scene_graph(&self) -> Result<String, String> {
         run(&self.tools, |t| t.scene_graph()).await

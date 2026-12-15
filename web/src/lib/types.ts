@@ -19,7 +19,7 @@ export interface Link {
 export interface Ref {
   key: string;
   target: string;
-  label: string | null;
+  condition: string | null;
 }
 
 export interface Heading {
@@ -54,7 +54,7 @@ export interface Config {
 
 export interface SceneGraph {
   nodes: { id: string; title: string; act: unknown; status: string | null }[];
-  edges: { from: string; to: string; label: string | null }[];
+  edges: { from: string; to: string; condition: string | null }[];
 }
 
 export interface PlaceFeature {

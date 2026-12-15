@@ -4,7 +4,7 @@ act: 1
 status: played
 next:
   - police
-  - {to: club, label: "si les PJ suivent les néonazis"}
+  - {to: club, if: "si les PJ suivent les néonazis"}
 places: [demeure]
 characters: ["[[theano]]"]
 ---

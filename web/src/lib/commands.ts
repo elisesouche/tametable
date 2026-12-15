@@ -329,6 +329,28 @@ export function unlinkScenes(from: string, to: string) {
   });
 }
 
+/** Set (or, empty, clear) the condition of the `next` link `from` → `to`: `{to, if: "…"}`. */
+export async function setCondition(from: string, to: string) {
+  const current = store.graph.edges.find((e) => e.from === from && e.to === to)?.condition ?? '';
+  const text = await store.ask(`Condition: ${sceneTitle(from)} → ${sceneTitle(to)} (empty: always)`, current);
+  if (text === null) return;
+  await guard(async () => {
+    const { record } = await api.record(from);
+    const next = nextList(record.fields.next);
+    const i = nextIndex(next, to);
+    if (i < 0) return store.notify(`${sceneTitle(from)} does not lead to ${sceneTitle(to)}`);
+    const e = next[i];
+    const obj: Record<string, unknown> = e && typeof e === 'object' && !Array.isArray(e) ? { ...(e as Record<string, unknown>) } : { to: e };
+    const { if: _old, ...rest } = obj;
+    const t = text.trim();
+    const out = t ? { ...rest, if: t } : rest;
+    next[i] = Object.keys(out).length === 1 ? out.to : out; // a bare ref again when nothing else is left
+    await api.setField(from, 'next', next);
+    await store.refresh();
+    store.notify(`${sceneTitle(from)} → ${sceneTitle(to)}: ${t ? `if ${t}` : 'always'}`);
+  });
+}
+
 /**
  * Insert a new scene on the link `from` → `to`: `from` now leads to the new
  * scene (its entry keeps its place and label), which leads to `to`, in `from`'s act.

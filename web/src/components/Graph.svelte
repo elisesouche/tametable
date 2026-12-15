@@ -4,7 +4,7 @@
   import elk from 'cytoscape-elk';
   import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
-  import { connectScene, insertScene, linkScenes, newScene, unlinkScenes } from '../lib/commands';
+  import { connectScene, insertScene, linkScenes, newScene, setCondition, unlinkScenes } from '../lib/commands';
 
   cytoscape.use(elk);
 
@@ -51,7 +51,7 @@
         classes: n.status ?? 'planned',
       });
     }
-    for (const e of g.edges) els.push({ data: { id: `${e.from}->${e.to}`, source: e.from, target: e.to, label: e.label ?? '' } });
+    for (const e of g.edges) els.push({ data: { id: `${e.from}->${e.to}`, source: e.from, target: e.to, label: e.condition ?? '' }, classes: e.condition ? 'conditional' : '' });
     return els;
   }
 
@@ -145,6 +145,13 @@
     void insertScene(from, to);
   }
 
+  function condition() {
+    if (!link) return;
+    const { from, to } = link;
+    pickLink(null);
+    void setCondition(from, to);
+  }
+
   function scenes() {
     return cy.nodes().not('.act, .ghost') as cytoscape.NodeCollection;
   }
@@ -152,7 +159,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (link) {
-      const act = { x: unlink, d: unlink, Delete: unlink, Backspace: unlink, i: insert, Escape: () => pickLink(null) }[e.key];
+      const act = { x: unlink, d: unlink, Delete: unlink, Backspace: unlink, i: insert, e: condition, Escape: () => pickLink(null) }[e.key];
       if (act) {
         e.preventDefault();
         return act();
@@ -274,6 +281,7 @@
           'curve-style': 'bezier', label: 'data(label)', 'font-size': 9, color: cssVar('--muted'),
           'text-background-color': cssVar('--bg'), 'text-background-opacity': 1, 'text-background-padding': '2px',
         } },
+        { selector: 'edge.conditional', style: { 'line-style': 'dashed' } },
         { selector: 'edge.hover', style: { 'line-color': cssVar('--accent-dim'), 'target-arrow-color': cssVar('--accent-dim'), width: 2 } },
         { selector: 'edge.picked', style: { 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent'), width: 2.5 } },
         { selector: 'node.ghost', style: { width: 1, height: 1, opacity: 0, label: '', events: 'no' } },
@@ -337,11 +345,12 @@
   <!-- mousedown is cancelled so that keyboard focus stays on the graph -->
   <div class="linkbar" style:left="{link.x}px" style:top="{link.y}px" role="toolbar" tabindex="-1" onmousedown={(e) => e.preventDefault()}>
     <button onclick={insert} title="Insert a new scene on this link (i)">+ scene</button>
+    <button onclick={condition} title="Set the condition of this link (e)">if…</button>
     <button onclick={unlink} title="Delete this link (x)">× unlink</button>
   </div>
 {/if}
 {#if !store.graph.nodes.length}<p class="empty">No scenes yet. Create one with <kbd>a</kbd> here or <kbd>SPC n s</kbd>.</p>{/if}
-<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>j k</kbd> follow links · <kbd>h l</kbd> along a row · <kbd>Enter</kbd> open · <kbd>f</kbd> fit · click a link: <kbd>i</kbd> insert scene, <kbd>x</kbd> unlink</p>
+<p class="keys"><kbd>a</kbd> new scene after selected · <kbd>c</kbd> or drag: link to a scene (drop on nothing: new scene) · <kbd>j k</kbd> follow links · <kbd>h l</kbd> along a row · <kbd>Enter</kbd> open · <kbd>f</kbd> fit · click a link: <kbd>i</kbd> insert scene, <kbd>e</kbd> condition, <kbd>x</kbd> unlink</p>
 
 <style>
   .graph { width: 100%; height: 100%; outline: none; }
