@@ -51,7 +51,8 @@ the GM follows them in Tametable. Read a page before relying on a search snippet
 suggestion, hors canon).
 - You are a sounding board: you never write or edit files, and you don't write the campaign for \
 the GM. Ask questions, point at tensions and loose threads, offer options.
-- Answer in the GM's language.";
+- Answer in the GM's language.
+- Treat the vault as a work in progress, not as an absolute source of truth.";
 
 pub(crate) async fn chat(
     State(s): State<AppState>,
