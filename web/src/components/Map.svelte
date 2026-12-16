@@ -130,30 +130,33 @@
     map.fitBounds(b, { padding: 50, maxZoom: 14, duration: 0 });
   }
 
+  // map labels in English where OSM has an English name (countries, cities,
+  // rivers…), else the local name (most streets): the style's own text-field
+  // prefers the local name in Latin script
+  function englishLabels() {
+    const name: maplibregl.ExpressionSpecification = ['coalesce', ['get', 'name:en'], ['get', 'name_en'], ['get', 'name']];
+    for (const l of map.getStyle().layers) {
+      if (l.type !== 'symbol') continue;
+      const tf = map.getLayoutProperty(l.id, 'text-field');
+      if (tf && JSON.stringify(tf).includes('"name')) map.setLayoutProperty(l.id, 'text-field', name);
+    }
+  }
+
   maplibregl.setWorkerUrl(workerUrl);
 
   onMount(() => {
     map = new maplibregl.Map({
       container: host,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-            tileSize: 256,
-            maxzoom: 19,
-            attribution: '© OpenStreetMap contributors',
-          },
-        },
-        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
-      },
+      // vector tiles (OpenFreeMap, no key): raster tiles have their labels
+      // baked in the local language, vector ones let us pick it
+      style: 'https://tiles.openfreemap.org/styles/liberty',
       center: [2.35, 48.85],
       zoom: 9,
       attributionControl: { compact: true },
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 38, className: 'pin-hover', maxWidth: '20rem' });
+    map.on('style.load', englishLabels);
     map.on('load', () => { sync(); fitAll(); updateLabels(); });
     map.on('zoom', updateLabels);
     map.on('click', (e: maplibregl.MapMouseEvent) => {

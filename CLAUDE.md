@@ -179,7 +179,7 @@ NixOS: cargo and node are **not** on PATH. Prefix commands with
   - Normal-mode keys are vim mappings (`setupOutlineVim`, mapped after vim's defaults, so they win: `gj/gk` are org sibling moves, not display lines; plain `j/k` move by display lines in normal/visual, like evil's visual-line-mode, while `dj`/`yk`… stay linewise via vim's operatorPending context (`vimsetup.ts`); `<CR>` and `<Tab>` are dwim). Insert-mode keys are a `Prec.highest` CM keymap. Leader/M-x commands reach the editor through `setOutlineView` / `onEditor`.
   - `SPC m` is the map, so the outline leader prefix is `SPC e`; heading jump is `SPC s i` (Doom's imenu).
 - **MapLibre 6** must be told where its worker is: `setWorkerUrl(import 'maplibre-gl/dist/maplibre-gl-worker.mjs?url')`. Without it, "Worker failed to load" errors appear in a production build.
-  - Tiles are OSM raster from `tile.openstreetmap.org` (fine for personal use).
+  - Tiles are vector, OpenFreeMap's `liberty` style (`tiles.openfreemap.org`, no key). Raster tiles bake labels in the local language; `englishLabels()` rewrites every symbol layer's `text-field` to `name:en`, then `name_en`, then `name` (streets mostly keep their local name).
   - StreetView is a link-out URL, so no API key is needed.
 - **Finders** (palette, `[[` completion) use `lib/orderless.ts` (unit-tested): Emacs orderless semantics, accent/case folding, `!` `=` `~` dispatchers. `fuzzysort` is no longer imported (still in package.json).
 - **Unlinked mentions** (`markdown::mentions`, `Vault::unlinked_mentions` / `link_mention`): title and aliases (≥ 3 chars), whole words, case- and accent-folded, outside frontmatter, code, wikilinks and link destinations; records that already link to the target are skipped. Mentions carry byte offsets; `link-mention` re-checks that the range is still a mention (else 409 conflict). Files are read on each request: fine at this scale.
@@ -236,7 +236,7 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 - **Search:** the books have full-text search (`SPC s r`); the records don't yet (`SPC s s` is not bound; tantivy is already a dependency).
 - **Focus messages:** incoming `focus` WebSocket messages are ignored by the UI.
 - **Place mini-map:** the planned mini-map in the place header was replaced by the main map flying to the place. The pin of the current place is draggable.
-- **Geocoding** goes through OpenStreetMap Nominatim, the only outbound call besides map tiles. It sends the query text only, runs when the user asks (`SPC m a` search, `SPC m g` from the `address` field, or `tametable geocode <vault> [--force] [--dry-run]`), at most 1 request per second, with an in-memory cache. The code is `crates/tametable-server/src/geocode.rs`; `GET /api/geocode?q=` serves the UI.
+- **Geocoding** goes through OpenStreetMap Nominatim, the only outbound call besides map tiles (OpenFreeMap). It sends the query text only, runs when the user asks (`SPC m a` search, `SPC m g` from the `address` field, or `tametable geocode <vault> [--force] [--dry-run]`), at most 1 request per second, with an in-memory cache. The code is `crates/tametable-server/src/geocode.rs`; `GET /api/geocode?q=` serves the UI.
 - **Move and rename limits:** moving sub-notes between parents, and renaming `campaign`, are not supported (they are rejected).
 - **Graph labels** get small on wide DAGs. `f` in the graph panel refits.
 - **Security:** no auth. The server relies on binding to localhost; keep it that way. `/api/chat` spawns programs: keep its JSON + loopback-Origin guard.
