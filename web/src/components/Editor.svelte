@@ -15,6 +15,7 @@
   import { refreshLinks, wikilinks } from '../lib/cm/wikilinks';
   import { linkPreview } from '../lib/cm/preview';
   import { decor } from '../lib/cm/decor';
+  import { tables } from '../lib/cm/tables';
   import { highlight, theme } from '../lib/cm/theme';
   import { setVimHandlers, setupVim } from '../lib/cm/vimsetup';
   import { foldKeys, outlineExtensions, restoreFolds, setOutlineView } from '../lib/cm/outline';
@@ -72,6 +73,7 @@
     highlight,
     theme,
     wikilinks({ records: () => store.byId, books: () => store.books, follow }),
+    tables({ records: () => store.byId, books: () => store.books, follow }),
     linkPreview(),
     decor(() => dirname(recordPath)),
     EditorView.updateListener.of((u) => {
