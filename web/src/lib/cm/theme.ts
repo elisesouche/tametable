@@ -4,7 +4,7 @@ import { tags as t } from '@lezer/highlight';
 
 export const theme = EditorView.theme(
   {
-    '&': { height: '100%', color: 'var(--fg)', backgroundColor: 'var(--bg)', fontSize: '15px' },
+    '&': { height: '100%', color: 'var(--fg)', backgroundColor: 'var(--bg)', fontSize: '18px' },
     '.cm-scroller': { fontFamily: 'var(--font-text)', lineHeight: '1.6', padding: '0 0 40vh' },
     '.cm-content': { maxWidth: '46rem', margin: '0 auto', padding: '1rem 1.5rem', caretColor: 'var(--cursor)' },
     '.cm-gutters': { display: 'none' },
