@@ -70,11 +70,45 @@ export function setupVim() {
  */
 function syncClipboard() {
   const rc = Vim.getRegisterController();
+  const shared = (name?: string | null) => !name || name === '"' || name === '+' || name === '*';
+  // What we last put on the system clipboard: when it still holds that, paste
+  // from the register, which knows whether the text was linewise or blockwise.
+  let mirrored: string | null = null;
   const push = rc.pushText.bind(rc);
   rc.pushText = (name, operator, text, linewise, blockwise) => {
     push(name, operator, text, linewise, blockwise);
-    if ((!name || name === '"' || name === '+' || name === '*') && text) {
-      navigator.clipboard?.writeText(rc.unnamedRegister.toString()).catch(() => {});
+    if (shared(name) && text) {
+      mirrored = rc.unnamedRegister.toString();
+      navigator.clipboard?.writeText(mirrored).catch(() => {});
     }
   };
+  // The other way round (evil's interprogram paste): p/P/]p/[p from the unnamed
+  // register take the system clipboard when another program changed it. The
+  // read is async (and may ask the browser's permission once); on refusal the
+  // register is pasted. `this` is vim's action table: `continuePaste` is the
+  // second half of its own `paste`, which reads "+ the same way.
+  type Actions = { continuePaste(cm: CodeMirror, args: unknown, vim: unknown, text: string, reg: unknown): void };
+  Vim.defineAction('paste', function (this: Actions, cm: CodeMirror, args: { registerName?: string }, vim: unknown) {
+    const name = args.registerName;
+    const reg = rc.getRegister(name);
+    const paste = (text: string, r = reg) => this.continuePaste(cm, args, vim, text, r);
+    if (!shared(name) || !navigator.clipboard?.readText) return paste(reg.toString());
+    navigator.clipboard.readText().then(
+      (clip) => {
+        const unnamed = rc.unnamedRegister;
+        if (clip && clip !== mirrored && clip !== unnamed.toString()) {
+          // Text from elsewhere: linewise when it ends a line, as in Vim.
+          mirrored = clip;
+          unnamed.setText(clip, clip.endsWith('\n'), false);
+        }
+        // "+p always means the clipboard, even after a named yank changed "".
+        if ((name === '+' || name === '*') && clip && clip !== unnamed.toString()) {
+          reg.setText(clip, clip.endsWith('\n'), false);
+          return paste(clip);
+        }
+        paste(unnamed.toString(), unnamed);
+      },
+      () => paste(reg.toString()),
+    );
+  });
 }
