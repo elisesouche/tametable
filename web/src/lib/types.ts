@@ -92,6 +92,8 @@ export interface RecordHit {
   snippet: string;
   /** UTF-16 ranges in `snippet`. */
   highlights: [number, number][];
+  /** 0-based line of the snippet in the file; null when only the title matched. */
+  line: number | null;
 }
 
 /** A plain-text mention of a record that is not a link yet (`/api/mentions`). */

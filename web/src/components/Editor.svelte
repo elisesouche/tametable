@@ -9,9 +9,9 @@
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { vim } from '@replit/codemirror-vim';
   import { api, ApiError } from '../lib/api';
-  import { createLinkTarget } from '../lib/commands';
+  import { createLinkTarget } from '../lib/records';
   import { lineOfPage, pageAt, parseBookDocId } from '../lib/bookdoc';
-  import { bookTarget, dirname, isImage, relpath, resolve } from '../lib/links';
+  import { bookTarget, dirname, headingLine, isImage, relpath, resolve } from '../lib/links';
   import { store } from '../lib/store.svelte';
   import type { BookDoc, PageMark } from '../lib/types';
   import { refreshLinks, wikilinks } from '../lib/cm/wikilinks';
@@ -29,7 +29,6 @@
   let recordPath = '';
   let baseHash: string | null = null;
   let dirty = $state(false);
-  let saving = false;
   let conflict = $state<{ text: string; hash: string } | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Folded headings and items per record, restored when the record is opened again. */
@@ -43,8 +42,10 @@
     const book = bookTarget(target);
     if (book !== null) return store.openBook(book, heading);
     const r = resolve(target, store.byId);
-    if (r) store.open(r.id);
-    else createLinkTarget(target);
+    if (!r) return createLinkTarget(target);
+    // `[[id#heading]]` lands on the heading; a plain link where the record was left
+    if (heading) store.openAt(r.id, { heading });
+    else store.open(r.id);
   }
 
   async function upload(files: FileList, at: number) {
@@ -132,17 +133,30 @@
     if (hadFocus) view.focus();
   }
 
+  /**
+   * Before the editor shows another document: write what is unsaved (waiting
+   * for a save under way), and remember the folds and, in a book, the place.
+   * Returns false if the text could not be saved (a conflict): it is then
+   * dropped, and the user told so.
+   */
+  async function leaveLoaded(): Promise<boolean> {
+    if (!loadedId) return true;
+    await save();
+    const ok = !dirty;
+    if (!ok) store.notify(`Unsaved changes to ${loadedId} were dropped (the file changed on disk)`);
+    folds.set(loadedId, foldKeys(view.state));
+    if (bookPages) bookHeads.set(loadedId, view.state.selection.main.head);
+    return ok;
+  }
+
   async function load(id: string) {
-    if (dirty) await save();
     const section = parseBookDocId(id);
     if (section) return loadBook(id, section.book, section.slug);
     try {
       const { record, text } = await api.record(id);
       if (store.current !== id) return;
-      if (loadedId) {
-        folds.set(loadedId, foldKeys(view.state));
-        if (bookPages) bookHeads.set(loadedId, view.state.selection.main.head);
-      }
+      await leaveLoaded();
+      if (store.current !== id) return;
       loadedId = id;
       recordPath = record.path;
       baseHash = record.hash;
@@ -153,6 +167,7 @@
       store.bookPage = null;
       bookPages = null;
       setDoc(text, false, folds.get(id));
+      applyGoto();
     } catch (e) {
       store.notify(`Cannot open ${id}: ${(e as Error).message}`);
     }
@@ -167,10 +182,8 @@
         store.bookCache.set(id, doc);
       }
       if (store.current !== id) return;
-      if (loadedId) {
-        folds.set(loadedId, foldKeys(view.state));
-        if (bookPages) bookHeads.set(loadedId, view.state.selection.main.head);
-      }
+      await leaveLoaded();
+      if (store.current !== id) return;
       loadedId = id;
       recordPath = '';
       baseHash = null;
@@ -190,22 +203,42 @@
     }
   }
 
-  /** Put the cursor on the page a citation or a search hit asked for. */
+  /** Put the cursor where `store.goto` asks (a search hit, a heading, a page), once. */
   function applyGoto() {
-    const g = store.bookGoto;
-    if (!g || g.id !== loadedId || !bookPages || !g.loc) return;
-    const line = lineOfPage(bookPages, g.loc);
-    if (line === null) return;
-    const pos = view.state.doc.line(Math.min(line + 1, view.state.doc.lines)).from;
-    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 8 }) });
+    const g = store.goto;
+    if (!g || g.id !== loadedId) return;
+    store.goto = null;
+    const doc = view.state.doc;
+    const at = g.at;
+    let line: number | null = null;
+    if ('line' in at) line = at.line;
+    else if ('heading' in at) line = headingLine(doc.toString(), at.heading);
+    else if ('page' in at) line = bookPages ? lineOfPage(bookPages, at.page) : null;
+    const pos = 'end' in at ? doc.length : line === null ? null : doc.line(Math.min(line + 1, doc.lines)).from;
+    if (pos === null) return;
+    const y = 'line' in at ? 'center' : 'end' in at ? 'nearest' : 'start';
+    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y, yMargin: 8 }) });
   }
 
-  async function save() {
+  /** The save under way, if any: saves run one at a time. */
+  let saving: Promise<void> | null = null;
+
+  /**
+   * Write the text if it changed since the last save. A call during a save
+   * waits for it, then saves what was typed meanwhile, so `await save()`
+   * means: everything up to now is on disk (unless there is a conflict).
+   */
+  function save(): Promise<void> {
     clearTimeout(timer);
-    if (!loadedId || !dirty || saving || conflict) return;
-    saving = true;
-    const id = loadedId;
+    if (saving) return saving.then(save);
+    if (!loadedId || !dirty || conflict) return Promise.resolve();
+    saving = write(loadedId).finally(() => (saving = null));
+    return saving;
+  }
+
+  async function write(id: string) {
     const text = view.state.doc.toString();
+    let retry = 700;
     try {
       const r = await api.save(id, text, baseHash);
       if (loadedId === id) {
@@ -216,10 +249,11 @@
     } catch (e) {
       if (e instanceof ApiError && e.body?.conflict) conflict = { text: e.body.text, hash: e.body.hash };
       else store.notify(`Save failed: ${(e as Error).message}`);
-    } finally {
-      saving = false;
+      retry = 3000;
     }
-    if (dirty && !conflict && loadedId === id) timer = setTimeout(save, 700);
+    // typed during the save, or the save failed (the server is away, the
+    // record was renamed meanwhile): try again, under the id loaded by then
+    if (dirty && !conflict) timer = setTimeout(save, retry);
   }
 
   function keepMine() {
@@ -243,9 +277,9 @@
     if (view && id && id !== loadedId) load(id);
   });
 
-  // a citation or a search hit asks for a page of the section already open
+  // a link, a search hit or a citation asks for a place in what is already open
   $effect(() => {
-    if (store.bookGoto && view) untrack(applyGoto);
+    if (store.goto && view) untrack(applyGoto);
   });
 
   $effect(() => {
@@ -254,6 +288,40 @@
     view?.dispatch({ effects: refreshLinks.of(null) });
   });
 
+  /** What the server says changed: reload the open record, or follow its rename. */
+  async function onServerChange(changed: string[], deleted: string[], renamed?: Record<string, string>) {
+    if (!loadedId) return;
+    const to = renamed?.[loadedId];
+    if (to) {
+      // same text, new id: unsaved changes now save under the new id
+      const f = folds.get(loadedId);
+      if (f) folds.set(to, f);
+      loadedId = to;
+      recordPath = store.byId.get(to)?.path ?? recordPath;
+      return;
+    }
+    if (deleted.includes(loadedId) && !changed.includes(loadedId)) {
+      // gone: nothing to save it to (the store moves to another record)
+      clearTimeout(timer);
+      dirty = false;
+      return;
+    }
+    if (!changed.includes(loadedId) || bookPages) return;
+    const id = loadedId;
+    const { record, text } = await api.record(id);
+    if (loadedId !== id) return;
+    recordPath = record.path;
+    if (record.hash === baseHash) {
+      store.currentRecord = record;
+    } else if (!dirty) {
+      baseHash = record.hash;
+      store.currentRecord = record;
+      setDoc(text, true);
+    } else {
+      conflict = { text, hash: record.hash };
+    }
+  }
+
   onMount(() => {
     setupVim();
     setVimHandlers({ follow, save });
@@ -261,18 +329,8 @@
     setOutlineView(view);
     store.focusers.editor = () => view.focus();
     if (store.current) load(store.current);
-    const off = store.onChange(async (changed) => {
-      if (!loadedId || !changed.includes(loadedId)) return;
-      const id = loadedId;
-      const { record, text } = await api.record(id);
-      if (loadedId !== id || record.hash === baseHash) return;
-      if (!dirty) {
-        baseHash = record.hash;
-        store.currentRecord = record;
-        setDoc(text, true);
-      } else {
-        conflict = { text, hash: record.hash };
-      }
+    const off = store.onChange((changed, deleted, renamed) => {
+      onServerChange(changed, deleted, renamed).catch(() => {});
     });
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (dirty) e.preventDefault();

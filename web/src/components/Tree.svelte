@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from '../lib/store.svelte';
-  import { deleteRecord, moveRecord, newRecord, renameRecord } from '../lib/commands';
+  import { deleteRecord, moveRecord, newRecord, renameRecord } from '../lib/records';
   import type { Summary } from '../lib/types';
 
   let el: HTMLDivElement;
@@ -19,7 +19,7 @@
     const byTitle = (a: Summary, b: Summary) => a.title.localeCompare(b.title, 'fr');
     const out: Group[] = [];
     const campaign = store.byId.get('campaign');
-    if (campaign) out.push({ kind: 'campaign', label: 'Campagne', rows: rowsFor(campaign, 0) });
+    if (campaign) out.push({ kind: 'campaign', label: 'Campaign', rows: rowsFor(campaign, 0) });
     for (const k of store.config?.kind ?? []) {
       let top = store.records.filter((r) => r.kind === k.name && !r.parent);
       top = k.name === 'scene' ? sceneOrder(top) : top.sort(byTitle);

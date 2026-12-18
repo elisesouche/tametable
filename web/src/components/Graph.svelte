@@ -4,7 +4,7 @@
   import elk from 'cytoscape-elk';
   import { cssVar } from '../lib/dom';
   import { store } from '../lib/store.svelte';
-  import { connectScene, insertScene, linkScenes, newScene, setCondition, unlinkScenes } from '../lib/commands';
+  import { connectScene, insertScene, linkScenes, newScene, setCondition, unlinkScenes } from '../lib/scenes';
 
   cytoscape.use(elk);
 

@@ -7,7 +7,7 @@
 
 {#if seq}
   <div class="wk">
-    <div class="seq">SPC {seq.join(' ')} <small>Esc to cancel</small></div>
+    <div class="seq">SPC {seq.join(' ')} <small>ESC cancels · DEL goes back</small></div>
     <div class="grid">
       {#each items as it}
         <span><kbd>{it.key}</kbd> <span class:prefix={it.label.startsWith('+')}>{it.label}</span></span>

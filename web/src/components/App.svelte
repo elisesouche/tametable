@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { installKeys, showIssues, switchVault } from '../lib/commands';
+  import { installKeys, switchVault } from '../lib/commands';
+  import { showIssues } from '../lib/records';
   import { SIDES, store, type Panel } from '../lib/store.svelte';
   import BookHeader from './BookHeader.svelte';
   import Editor from './Editor.svelte';
@@ -113,6 +114,7 @@
     <span class="game">{store.config?.game ?? ''}</span>
     <span>{store.records.length} records</span>
     {#if store.issues.length}<button class="issues" onclick={showIssues}>{store.issues.length} issue(s)</button>{/if}
+    {#if !store.online}<span class="offline" title="Reconnecting to the Tametable server: changes on disk will show up once it is back">offline</span>{/if}
     <span class="hint"><kbd>SPC</kbd> commands · <kbd>SPC SPC</kbd> find · <kbd>gd</kbd> follow · <kbd>C-o</kbd> <kbd>C-i</kbd> back/forward · <kbd>SPC [ ]</kbd> tabs</span>
   </footer>
   <Palette />
@@ -142,6 +144,7 @@
   footer { height: 1.6rem; display: flex; gap: 1rem; align-items: center; padding: 0 .75rem; font-size: .75rem; background: var(--bg-alt); border-top: 1px solid var(--border); color: var(--muted); }
   .game { color: var(--accent); text-transform: capitalize; }
   .issues { color: var(--warn); }
+  .offline { color: var(--error); }
   .hint { margin-left: auto; }
   .toast { position: fixed; bottom: 2.4rem; right: 1rem; background: var(--bg-alt); border: 1px solid var(--accent); padding: .4rem .8rem; border-radius: 4px; z-index: 60; font-size: .85rem; }
   .welcome { max-width: 34rem; margin: 0 auto; padding: 14vh 1.5rem; }

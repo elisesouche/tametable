@@ -89,7 +89,7 @@
             <button onclick={() => store.open(from)}>{store.byId.get(from)?.title ?? from}</button>
             {#each ms as m (m.start)}
               <div class="mention">
-                <span class="ctx" title="line {m.line}">{plainText(m.before, store.byId)}<mark>{m.text}</mark>{plainText(m.after, store.byId)}</span>
+                <button class="ctx" title="Open at line {m.line}" onclick={() => store.openAt(m.from, { line: m.line - 1 })}>{plainText(m.before, store.byId)}<mark>{m.text}</mark>{plainText(m.after, store.byId)}</button>
                 <button class="act" onclick={() => linkMention(m)} title="Turn this mention into a link">link</button>
               </div>
             {/each}
@@ -109,7 +109,7 @@
       <section>
         <h3>Outline</h3>
         {#each rec.headings as h}
-          <div class="h" style:padding-left="{(h.level - 1) * .75}rem">{h.text}</div>
+          <button class="h" style:padding-left="{(h.level - 1) * .75}rem" title="Go to this heading" onclick={() => store.openAt(rec.id, { line: h.line })}>{h.text}</button>
         {/each}
       </section>
     {/if}
@@ -142,7 +142,8 @@
   h3 small { color: var(--accent); }
   button { display: block; color: var(--link); text-align: left; padding: .05rem 0; }
   button small { color: var(--muted); }
-  .h { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .h { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .h:hover { color: var(--fg); }
   .empty { color: var(--muted); margin: 0; }
   button.here { color: var(--fg); font-weight: 600; }
   .thumbs { display: flex; flex-wrap: wrap; gap: .4rem; }
@@ -152,6 +153,7 @@
   .mentions { margin-bottom: .35rem; }
   .mention { display: flex; gap: .5rem; align-items: baseline; padding-left: .75rem; }
   .ctx { flex: 1; min-width: 0; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.ctx:hover { color: var(--fg); }
   .ctx mark { background: var(--completion); color: var(--fg); }
   button.act { display: inline; color: var(--accent); font-size: .75rem; }
 </style>

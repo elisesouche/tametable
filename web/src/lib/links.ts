@@ -140,6 +140,36 @@ export function streetViewUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lon}`;
 }
 
+/** Lowercase, without accents: how heading names are compared. */
+const foldText = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+/** `La Traque !` → `la-traque`: GitHub-style anchors also name a heading. */
+const anchor = (s: string) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+
+/**
+ * The 0-based line of the ATX heading named `heading` in `text` (outside
+ * fenced code), by its text or its anchor, case and accents ignored; null if
+ * there is none. `[[id#heading]]` links land there.
+ */
+export function headingLine(text: string, heading: string): number | null {
+  const want = foldText(heading);
+  const wantAnchor = anchor(heading);
+  if (!want) return null;
+  let fence: string | null = null;
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(l)?.[1];
+    if (f && (fence === null || (f[0] === fence[0] && f.length >= fence.length))) {
+      fence = fence === null ? f : null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const h = /^#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*$/.exec(l)?.[1];
+    if (h !== undefined && (foldText(h) === want || anchor(h) === wantAnchor)) return i;
+  }
+  return null;
+}
+
 /**
  * The start of a record's body, for a link preview: no frontmatter, from
  * `heading` on if it is given and found, blank runs collapsed, at most
@@ -147,12 +177,10 @@ export function streetViewUrl(lat: number, lon: number): string {
  */
 export function excerpt(text: string, heading: string | null = null, maxLines = 14, maxChars = 900): string[] {
   const body = text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
-  let lines = body.split(/\r?\n/).filter((l, i, all) => l.trim() || (i > 0 && all[i - 1].trim()));
-  if (heading) {
-    const h = heading.trim().toLowerCase();
-    const at = lines.findIndex((l) => /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(l)?.[1].toLowerCase() === h);
-    if (at >= 0) lines = lines.slice(at);
-  }
+  let all = body.split(/\r?\n/);
+  const at = heading ? headingLine(all.join('\n'), heading) : null;
+  if (at !== null) all = all.slice(at);
+  const lines = all.filter((l, i) => l.trim() || (i > 0 && all[i - 1].trim()));
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   const out: string[] = [];

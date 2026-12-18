@@ -76,7 +76,18 @@ export type PaletteRequest =
       cancel: () => void;
     };
 
-type ChangeListener = (changed: string[], deleted: string[]) => void;
+/** Told what changed on the server; `renamed` maps old ids to new ones. */
+type ChangeListener = (changed: string[], deleted: string[], renamed?: Record<string, string>) => void;
+
+/** A place in a record or a book section, for `store.openAt`. */
+export type Spot =
+  /** 0-based line of the file. */
+  | { line: number }
+  /** An ATX heading, by its text (case and accents ignored). */
+  | { heading: string }
+  /** A page of a book section (its `loc`). */
+  | { page: string }
+  | { end: true };
 
 /** What the server pushes on the WebSocket. */
 type ServerMessage =
@@ -111,8 +122,12 @@ class Store {
   bookDoc = $state<BookDoc | null>(null);
   /** The page under the editor's cursor in `bookDoc`. */
   bookPage = $state<string | null>(null);
-  /** Asks the editor to put the cursor on a page of a section; `n` re-triggers the same place. */
-  bookGoto = $state<{ id: string; loc: string | null; n: number } | null>(null);
+  /**
+   * Asks the editor to put the cursor somewhere in `id` once it shows it (a
+   * search hit, a `[[id#heading]]` link, a page of a book). The editor
+   * clears it once applied, so going back to `id` later keeps its own place.
+   */
+  goto = $state<{ id: string; at: Spot } | null>(null);
   /** Sections fetched by `openBook`, for the editor to use at once (cleared when the library changes). */
   bookCache = new Map<string, BookDoc>();
 
@@ -137,6 +152,10 @@ class Store {
   toast = $state<string | null>(null);
   pickingPin = $state(false);
 
+  /** Whether the server's WebSocket is connected: changes on disk show up live. */
+  online = $state(true);
+  /** The vault the server served when the page loaded. */
+  private vaultPath = '';
   private listeners = new Set<ChangeListener>();
   private ws: WebSocket | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -183,6 +202,7 @@ class Store {
     } catch {
       this.recent = [];
     }
+    this.vaultPath = current;
     this.config = await api.config();
     await Promise.all([this.refresh(), this.loadLibrary()]);
     this.connect();
@@ -193,6 +213,41 @@ class Store {
       const id = hashId();
       if (id && id !== this.current && (this.byId.has(id) || this.isBookDoc(id))) this.open(id);
     });
+  }
+
+  /** Open `id` in the editor, focused, with the cursor at `at` (else where it was). */
+  openAt(id: string, at: Spot | null) {
+    if (at) this.goto = { id, at };
+    this.open(id);
+    this.focus('editor');
+  }
+
+  /**
+   * Records were renamed (`old → new`, here or in another tab): follow them in
+   * the history, the recent list and the editor, which keeps its unsaved text.
+   * Calling it twice for the same rename is harmless.
+   */
+  followRenames(renamed: Record<string, string>) {
+    const map = (id: string) => renamed[id] ?? id;
+    this.back = this.back.map(map);
+    this.forward = this.forward.map(map);
+    this.setRecent(this.recent.map(map));
+    // the editor adopts the new id before `current` moves, so it does not reload
+    for (const fn of this.listeners) fn([], [], renamed);
+    const to = this.current ? renamed[this.current] : undefined;
+    if (to) {
+      this.current = to;
+      setHashId(to);
+    }
+  }
+
+  /** Leave the open record for good (it was deleted): back in history, else home. */
+  leave() {
+    const gone = this.current;
+    this.back = this.back.filter((id) => id !== gone);
+    const home = gone !== 'campaign' && this.byId.has('campaign') ? 'campaign' : this.records.find((r) => r.id !== gone)?.id;
+    const to = this.back.pop() ?? home;
+    if (to) this.open(to, false);
   }
 
   open(id: string, push = true) {
@@ -300,9 +355,7 @@ class Store {
       const doc = await api.bookDoc({ book, loc });
       const id = bookDocId(book, doc.section.slug);
       this.bookCache.set(id, doc);
-      this.bookGoto = { id, loc, n: (this.bookGoto?.n ?? 0) + 1 };
-      this.open(id);
-      this.focus('editor');
+      this.openAt(id, loc ? { page: loc } : null);
     } catch (e) {
       this.notify(e instanceof ApiError ? e.message : String(e));
     }
@@ -310,10 +363,7 @@ class Store {
 
   /** Open one section of a book in the editor. */
   openSection(book: string, slug: string, loc: string | null = null) {
-    const id = bookDocId(book, slug);
-    this.bookGoto = { id, loc, n: (this.bookGoto?.n ?? 0) + 1 };
-    this.open(id);
-    this.focus('editor');
+    this.openAt(bookDocId(book, slug), loc ? { page: loc } : null);
   }
 
   toggleLeft() {
@@ -340,7 +390,7 @@ class Store {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }
 
-  private connect() {
+  private connect(reconnecting = false) {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
@@ -349,27 +399,47 @@ class Store {
         this.notify(`Cannot refresh from the server: ${(e as Error).message}`),
       );
     };
-    ws.onclose = () => setTimeout(() => this.connect(), 1000);
+    ws.onopen = () => {
+      this.online = true;
+      if (reconnecting) void this.resync();
+    };
+    ws.onclose = () => {
+      this.online = false;
+      setTimeout(() => this.connect(true), 1000);
+    };
+  }
+
+  /**
+   * Back online after the socket was down (the server restarted, or it
+   * dropped a client too slow to keep up): change messages were missed.
+   * Refetch everything and let the listeners check their record; reload the
+   * page if the server now serves another vault.
+   */
+  private async resync() {
+    try {
+      const { current } = await api.vaults();
+      if (current !== this.vaultPath) return location.reload();
+      await this.refresh();
+      const ids = this.records.map((r) => r.id);
+      for (const fn of this.listeners) fn(ids, []);
+    } catch (e) {
+      this.notify(`Cannot refresh from the server: ${(e as Error).message}`);
+    }
   }
 
   private async receive(msg: ServerMessage) {
     switch (msg.type) {
       case 'changed': {
         await this.refresh();
-        if (msg.renamed) this.setRecent(this.recent.map((id) => msg.renamed![id] ?? id));
-        // the record shown was renamed (here or in another tab): follow it
-        const renamedTo = this.current ? msg.renamed?.[this.current] : undefined;
-        if (renamedTo && this.byId.has(renamedTo)) {
-          this.current = renamedTo;
-          setHashId(renamedTo);
-        }
+        if (msg.renamed) this.followRenames(msg.renamed);
         for (const fn of this.listeners) fn(msg.changed, msg.deleted);
-        if (this.current && msg.deleted.includes(this.current) && !this.byId.has(this.current)) {
-          this.notify(`${this.current} was deleted`);
+        const gone = this.current;
+        if (gone && msg.deleted.includes(gone) && !this.byId.has(gone)) {
+          this.notify(`${gone} was deleted`);
+          this.leave();
         }
         break;
-      }
-      case 'vault':
+      }      case 'vault':
         // another tab switched vaults: everything we hold is stale
         setHashId(null);
         location.reload();

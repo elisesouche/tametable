@@ -3,6 +3,7 @@ import {
   bookTarget,
   citation,
   excerpt,
+  headingLine,
   joinPath,
   linkLabel,
   locLabel,
@@ -128,5 +129,32 @@ describe('book citations', () => {
     expect(citation('codex-feu', '12')).toBe('[[book:codex-feu#12]]');
     expect(markRanges('a <b> élément c', [[6, 13]])).toBe('a &lt;b&gt; <mark>élément</mark> c');
     expect(locLabel('7')).toBe('p. 7');
+  });
+});
+
+describe('headingLine', () => {
+  const text = [
+    '---',
+    'title: T',
+    '---',
+    '# Début',
+    '```',
+    '## La Traque',
+    '```',
+    '## La Traque !',
+    'texte',
+    '### Fin ###',
+  ].join('\n');
+  it('finds a heading by its text, case and accents ignored, outside code', () => {
+    expect(headingLine(text, 'debut')).toBe(3);
+    expect(headingLine(text, 'la traque !')).toBe(7);
+    expect(headingLine(text, 'Fin')).toBe(9);
+  });
+  it('finds a heading by its anchor', () => {
+    expect(headingLine(text, 'la-traque')).toBe(7);
+  });
+  it('gives null when there is no such heading', () => {
+    expect(headingLine(text, 'texte')).toBeNull();
+    expect(headingLine(text, '  ')).toBeNull();
   });
 });
