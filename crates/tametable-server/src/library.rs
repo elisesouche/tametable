@@ -6,11 +6,10 @@
 //! did). Search and reading never need pdftotext nor OCR.
 
 use super::{ApiError, ApiResult, AppState, reply};
-use crate::chat::same_machine;
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -324,13 +323,8 @@ pub(crate) struct OpenReq {
 
 /// `POST /api/library/open {book, loc?}`: show the book's PDF in the
 /// system's viewer, at the page. It starts a program, so it carries the
-/// chat's guard.
-pub(crate) async fn open_external(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Json(q): Json<OpenReq>,
-) -> ApiResult {
-    same_machine(&headers)?;
+/// JSON-only guard (plus the server-wide one).
+pub(crate) async fn open_external(State(s): State<AppState>, Json(q): Json<OpenReq>) -> ApiResult {
     let l = need(&s).await?;
     let file = l
         .pdf_path(&q.book)
@@ -500,8 +494,7 @@ pub(crate) async fn job(State(s): State<AppState>) -> ApiResult {
 }
 
 /// `POST /api/library/job/cancel`: running calls finish, no new one starts.
-pub(crate) async fn cancel_job(State(s): State<AppState>, headers: HeaderMap) -> ApiResult {
-    same_machine(&headers)?;
+pub(crate) async fn cancel_job(State(s): State<AppState>) -> ApiResult {
     let mut slot = s.library.lock().unwrap();
     match slot.job.as_mut() {
         Some(j) if j.running => {
@@ -522,12 +515,7 @@ pub(crate) struct IndexReq {
 }
 
 /// `POST /api/library/index {force?}`: re-index, as a job.
-pub(crate) async fn start_index(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Json(q): Json<IndexReq>,
-) -> ApiResult {
-    same_machine(&headers)?;
+pub(crate) async fn start_index(State(s): State<AppState>, Json(q): Json<IndexReq>) -> ApiResult {
     let file = need(&s).await?.manifest.file.clone();
     let cancel = start_job(&s, "index", "all books".into())?;
     let slot = s.library.clone();

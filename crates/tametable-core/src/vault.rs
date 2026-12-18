@@ -279,8 +279,9 @@ impl Vault {
         self.root.as_os_str().is_empty()
     }
 
-    /// Create a vault: the config, one folder per kind, and the persona of the
-    /// chat assistant (`.tametable/assistant.md`), which the GM rewrites.
+    /// Create a vault: the config, one folder per kind, `campaign.md`, and the
+    /// persona of the chat assistant (`.tametable/assistant.md`), which the GM
+    /// rewrites. Files already there are kept.
     pub fn init(root: &Path, config: &Config) -> anyhow::Result<()> {
         std::fs::create_dir_all(root.join(CONFIG_DIR))?;
         std::fs::write(Config::path(root), config.to_toml())?;
@@ -290,6 +291,11 @@ impl Vault {
         let assistant = root.join(CONFIG_DIR).join("assistant.md");
         if !assistant.exists() {
             std::fs::write(assistant, ASSISTANT)?;
+        }
+        // the home record (`SPC h`), where the UI opens first
+        let campaign = root.join(format!("{CAMPAIGN_ID}.md"));
+        if !campaign.exists() {
+            std::fs::write(campaign, new_record_text("Campaign", ""))?;
         }
         Ok(())
     }
@@ -793,33 +799,56 @@ impl Vault {
 
     // ----------------------------------------------------------- operations
 
-    /// Create a record of `kind` titled `title`; returns its id.
-    pub fn create(&mut self, kind: &str, title: &str, body: &str) -> Result<String> {
+    /// Create a record of `kind` titled `title`; returns its id. Without a
+    /// `body`, the kind's template ([`Vault::template_path`]) gives the file,
+    /// if there is one.
+    pub fn create(&mut self, kind: &str, title: &str, body: Option<&str>) -> Result<String> {
         let dir = self.kind_dir(kind)?;
         let id = self.unique_id(&markdown::slugify(title));
-        self.create_file(&dir, id, title, body)
+        let template = match body {
+            Some(_) => None,
+            None => std::fs::read_to_string(self.template_path(kind)).ok(),
+        };
+        let text = match template {
+            Some(t) => fill_template(&t, title, &today()),
+            None => new_record_text(title, body.unwrap_or("")),
+        };
+        self.create_file(&dir, id, &text)
     }
 
     /// Create a sub-note in `parent`'s companion folder; returns its id.
-    pub fn create_child(&mut self, parent: &str, title: &str, body: &str) -> Result<String> {
+    /// Templates are for top-level records: sub-notes start empty.
+    pub fn create_child(
+        &mut self,
+        parent: &str,
+        title: &str,
+        body: Option<&str>,
+    ) -> Result<String> {
         let p = self.get(parent)?;
         let top = p.parent.as_deref().unwrap_or(&p.id);
         let id = self.unique_id(&format!("{top}/{}", markdown::slugify(title)));
         let dir = self.companion_dir(parent)?;
-        self.create_file(&dir, id, title, body)
+        self.create_file(&dir, id, &new_record_text(title, body.unwrap_or("")))
+    }
+
+    /// The template of new records of `kind`: `.tametable/templates/<kind>.md`.
+    pub fn template_path(&self, kind: &str) -> PathBuf {
+        self.root
+            .join(CONFIG_DIR)
+            .join("templates")
+            .join(format!("{kind}.md"))
     }
 
     /// Write a new record file for `id` (its last segment names the file)
     /// in `dir`, then reload.
-    fn create_file(&mut self, dir: &Path, id: String, title: &str, body: &str) -> Result<String> {
+    fn create_file(&mut self, dir: &Path, id: String, text: &str) -> Result<String> {
         let stem = id.rsplit('/').next().unwrap_or(&id);
         let path = dir.join(format!("{stem}.md"));
         if path.exists() {
             return Err(VaultError::Exists(id));
         }
         std::fs::create_dir_all(dir)?;
-        let title_json = serde_json::to_string(title).expect("a string serializes");
-        atomic_write(&path, &format!("---\ntitle: {title_json}\n---\n\n{body}"))?;
+        atomic_write(&path, text)?;
         self.reload()?;
         Ok(id)
     }
@@ -912,6 +941,13 @@ impl Vault {
         }
         let from = self.kind_dir(&r.kind)?;
         let to = self.kind_dir(kind)?;
+        if r.kind == kind {
+            return Ok(());
+        }
+        // `rename` would silently replace a file there (a duplicate id)
+        if to.join(format!("{id}.md")).exists() || to.join(id).exists() {
+            return Err(VaultError::Exists(id.into()));
+        }
         std::fs::create_dir_all(&to)?;
         std::fs::rename(from.join(format!("{id}.md")), to.join(format!("{id}.md")))?;
         if from.join(id).is_dir() {
@@ -921,14 +957,22 @@ impl Vault {
         Ok(())
     }
 
-    /// Move a record (and its companion folder) into `.tametable/trash/`.
+    /// Move a record (and its companion folder) into `.tametable/trash/<unix
+    /// time>/` (`<unix time>-2/`… when that folder exists).
     pub fn delete(&mut self, id: &str) -> Result<()> {
         let r = self.get(id)?.clone();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let trash = trash_dir(&self.root).join(stamp.to_string());
+        // one folder per delete: a second delete within the same second must
+        // not overwrite the first one's files
+        let base = trash_dir(&self.root);
+        let trash = std::iter::once(stamp.to_string())
+            .chain((2..).map(|n| format!("{stamp}-{n}")))
+            .map(|name| base.join(name))
+            .find(|p| !p.exists())
+            .expect("an unused name");
         let src = self.root.join(&r.path);
         let dst = trash.join(&r.path);
         std::fs::create_dir_all(dst.parent().unwrap())?;
@@ -961,6 +1005,35 @@ impl Vault {
         atomic_write_bytes(&path, bytes)?;
         self.reload()?;
         Ok(rel(&self.root, &path))
+    }
+}
+
+/// The file of a new record: its title in the frontmatter, then `body`.
+fn new_record_text(title: &str, body: &str) -> String {
+    let title_json = serde_json::to_string(title).expect("a string serializes");
+    format!("---\ntitle: {title_json}\n---\n\n{body}")
+}
+
+/// Today's local date, `YYYY-MM-DD`.
+fn today() -> String {
+    jiff::ZonedDateTime::now().date().to_string()
+}
+
+/// A new record from a template: `{{title}}` and `{{date}}` are replaced
+/// in the body, and the frontmatter's `title` is set (the template's other
+/// keys are kept as written). A template without frontmatter gets one.
+pub fn fill_template(template: &str, title: &str, date: &str) -> String {
+    let text = template.replace("{{date}}", date);
+    let title_json = serde_json::Value::from(title);
+    match markdown::split_frontmatter(&text) {
+        Some((_, _, body_start)) => {
+            // in the frontmatter, the title goes through set_frontmatter_key,
+            // which quotes it; elsewhere it is plain text
+            let (head, body) = text.split_at(body_start);
+            let head = markdown::set_frontmatter_key(head, "title", Some(&title_json));
+            format!("{head}{}", body.replace("{{title}}", title))
+        }
+        None => new_record_text(title, &text.replace("{{title}}", title)),
     }
 }
 

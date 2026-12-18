@@ -15,6 +15,9 @@ pub struct SearchHit {
     pub snippet: String,
     /// UTF-16 ranges in `snippet`, as JavaScript sees them.
     pub highlights: Vec<(usize, usize)>,
+    /// 0-based line of the file the snippet comes from (none if only the
+    /// title matched), for the editor to open the record there.
+    pub line: Option<usize>,
 }
 
 const SNIPPET_CHARS: usize = 160;
@@ -67,6 +70,7 @@ impl Vault {
             let body = &text[body_start..];
             // Lines of the body, folded once.
             let lines: Vec<(&str, Vec<char>)> = body.lines().map(|l| (l, fold(l))).collect();
+            let body_line = text[..body_start].matches('\n').count();
 
             let mut score = 0u32;
             let mut ok = true;
@@ -100,12 +104,13 @@ impl Vault {
             } else if title.starts_with(&whole) {
                 score += 8;
             }
-            let (snippet, highlights) = snippet(&lines, &terms);
+            let (snippet, highlights, at) = snippet(&lines, &terms);
             hits.push(SearchHit {
                 id: r.id.clone(),
                 score,
                 snippet,
                 highlights,
+                line: at.map(|i| body_line + i),
             });
         }
         hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
@@ -114,24 +119,29 @@ impl Vault {
     }
 }
 
-/// The body line holding the most distinct terms, cut around the first match.
-fn snippet(lines: &[(&str, Vec<char>)], terms: &[Vec<char>]) -> (String, Vec<(usize, usize)>) {
+/// The first body line holding the most distinct terms, cut around the first
+/// match, with the highlighted ranges and the index of that line.
+fn snippet(
+    lines: &[(&str, Vec<char>)],
+    terms: &[Vec<char>],
+) -> (String, Vec<(usize, usize)>, Option<usize>) {
     let best = lines
         .iter()
-        .map(|(raw, f)| {
+        .enumerate()
+        .map(|(i, (raw, f))| {
             let n = terms.iter().filter(|t| !find_all(f, t).is_empty()).count();
-            (n, raw, f)
+            (n, i, raw, f)
         })
         .filter(|(n, ..)| *n > 0)
-        .max_by_key(|(n, ..)| *n);
-    let Some((_, raw, folded)) = best else {
+        .max_by_key(|(n, i, ..)| (*n, std::cmp::Reverse(*i)));
+    let Some((_, at, raw, folded)) = best else {
         // Title-only match: show the first line of text, unhighlighted.
         let first = lines
             .iter()
             .map(|l| l.0.trim())
             .find(|l| !l.is_empty() && *l != "---");
         let s: String = first.unwrap_or("").chars().take(SNIPPET_CHARS).collect();
-        return (s, vec![]);
+        return (s, vec![], None);
     };
     let chars: Vec<char> = raw.chars().collect();
     let first = terms
@@ -165,5 +175,5 @@ fn snippet(lines: &[(&str, Vec<char>)], terms: &[Vec<char>]) -> (String, Vec<(us
         }
     }
     ranges.sort();
-    (text, ranges)
+    (text, ranges, Some(at))
 }

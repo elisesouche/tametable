@@ -8,15 +8,11 @@
 //!
 //! Spawning a program from a web request is guarded: the request must be
 //! JSON (axum's `Json` answers 415 otherwise, so no plain HTML form can post
-//! it), and a browser `Origin`, when sent, must be a loopback one, so no other
-//! web page can launch a session with a prompt of its choosing.
+//! it), and the server-wide guard (`guard::local_only`) refuses pages of
+//! other sites, so no web page can launch a session with a prompt of its choosing.
 
 use crate::{ApiError, AppState};
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode, header::ORIGIN},
-};
+use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -56,10 +52,8 @@ the GM. Ask questions, point at tensions and loose threads, offer options.
 
 pub(crate) async fn chat(
     State(s): State<AppState>,
-    headers: HeaderMap,
     Json(req): Json<ChatReq>,
 ) -> Result<Json<Value>, ApiError> {
-    same_machine(&headers)?;
     let settings = Settings::load()
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     let (root, prompt, title) = {
@@ -109,31 +103,6 @@ pub(crate) async fn chat(
         )
     })?;
     Ok(Json(json!({ "ok": true, "terminal": argv[0] })))
-}
-
-fn loopback_origin(origin: &str) -> bool {
-    let Some(rest) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    let host = match rest.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => rest.split(':').next().unwrap_or(""),
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
-/// Refuse a request that a browser sent from a page of another origin:
-/// for the endpoints that start programs (chat, library jobs).
-pub(crate) fn same_machine(headers: &HeaderMap) -> Result<(), ApiError> {
-    match headers.get(ORIGIN) {
-        Some(o) if !loopback_origin(o.to_str().unwrap_or("")) => {
-            Err(ApiError::new(StatusCode::FORBIDDEN, "foreign origin"))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The vault's persona, then the built-in rules, then the record at hand.
@@ -283,16 +252,6 @@ pub(crate) fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn origins() {
-        assert!(loopback_origin("http://127.0.0.1:7700"));
-        assert!(loopback_origin("http://localhost:5173"));
-        assert!(loopback_origin("http://[::1]:7700"));
-        assert!(!loopback_origin("http://localhost.evil.com"));
-        assert!(!loopback_origin("https://evil.com"));
-        assert!(!loopback_origin("null"));
-    }
 
     #[test]
     fn argv() {

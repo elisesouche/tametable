@@ -106,13 +106,13 @@ fn scene_graph_and_issues() {
 fn create_write_conflict() {
     let (_d, mut v) = fixture();
     let id = v
-        .create("character", "Delphine Aubry", "Lieutenante.\n")
+        .create("character", "Delphine Aubry", Some("Lieutenante.\n"))
         .unwrap();
     assert_eq!(id, "delphine-aubry");
     assert!(v.root.join("characters/delphine-aubry.md").exists());
     assert_eq!(v.get(&id).unwrap().title, "Delphine Aubry");
     assert_eq!(
-        v.create("character", "Delphine Aubry", "").unwrap(),
+        v.create("character", "Delphine Aubry", None).unwrap(),
         "delphine-aubry-2"
     );
 
@@ -123,7 +123,7 @@ fn create_write_conflict() {
         Err(VaultError::Conflict { current, .. }) => assert!(current.contains("Delphine")),
         other => panic!("expected conflict, got {other:?}"),
     }
-    let child = v.create_child("police", "PV d'audition", "").unwrap();
+    let child = v.create_child("police", "PV d'audition", None).unwrap();
     assert_eq!(child, "police/pv-d-audition");
 }
 
@@ -202,7 +202,7 @@ fn backlinks_follow_edits() {
     let (_d, mut v) = fixture();
     assert!(v.backlinks("club").iter().any(|r| r.id == "encheres"));
     // a new record linking by title shows up; the index is rebuilt on reload
-    v.create("note", "Rappel", "Voir [[Théano Papadopoulou]].\n")
+    v.create("note", "Rappel", Some("Voir [[Théano Papadopoulou]].\n"))
         .unwrap();
     let back: Vec<_> = v.backlinks("theano").iter().map(|r| r.id.clone()).collect();
     assert_eq!(back, ["encheres", "rappel"]);
@@ -303,4 +303,70 @@ fn search_ranks_titles_and_finds_bodies() {
             assert!(*b <= units.len() && a < b);
         }
     }
+}
+
+#[test]
+fn new_records_follow_their_kind_template() {
+    let (_d, mut v) = fixture();
+    let dir = v.root.join(".tametable/templates");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("character.md"),
+        "---\ntitle: x\nfactions: []\n---\n\n# {{title}}\n\nVu le {{date}}.\n",
+    )
+    .unwrap();
+    // the template's keys are kept, its title replaced (and quoted)
+    let id = v.create("character", "Léa: \"la Rousse\"", None).unwrap();
+    let text = v.read(&id).unwrap();
+    assert!(
+        text.starts_with("---\ntitle: \"Léa: \\\"la Rousse\\\"\"\nfactions: []\n---\n"),
+        "{text}"
+    );
+    assert!(text.contains("# Léa: \"la Rousse\"\n"), "{text}");
+    assert!(!text.contains("{{date}}"), "{text}");
+    assert_eq!(v.get(&id).unwrap().title, "Léa: \"la Rousse\"");
+    // a body given by the caller wins over the template
+    let id = v.create("character", "Paul", Some("Rien.\n")).unwrap();
+    assert_eq!(v.read(&id).unwrap(), "---\ntitle: \"Paul\"\n---\n\nRien.\n");
+    // no template for this kind
+    let id = v.create("item", "Clé", None).unwrap();
+    assert_eq!(v.read(&id).unwrap(), "---\ntitle: \"Clé\"\n---\n\n");
+}
+
+#[test]
+fn templates_without_frontmatter_get_one() {
+    let t = tametable_core::vault::fill_template("## {{title}} ({{date}})\n", "Bal", "2026-12-18");
+    assert_eq!(t, "---\ntitle: \"Bal\"\n---\n\n## Bal (2026-12-18)\n");
+}
+
+#[test]
+fn deletes_never_overwrite_the_trash() {
+    let (_d, mut v) = fixture();
+    v.create("note", "Brouillon", Some("premier\n")).unwrap();
+    v.delete("brouillon").unwrap();
+    v.create("note", "Brouillon", Some("second\n")).unwrap();
+    v.delete("brouillon").unwrap();
+    let kept: Vec<String> = walkdir::WalkDir::new(v.root.join(".tametable/trash"))
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+}
+
+#[test]
+fn moving_onto_an_existing_file_is_refused() {
+    let (_d, mut v) = fixture();
+    // a stray file with the same id in the target kind
+    std::fs::write(v.root.join("notes/police.md"), "doublon\n").unwrap();
+    v.reload().unwrap();
+    assert!(matches!(
+        v.move_kind("police", "note"),
+        Err(VaultError::Exists(_))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(v.root.join("notes/police.md")).unwrap(),
+        "doublon\n"
+    );
 }
