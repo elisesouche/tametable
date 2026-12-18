@@ -372,7 +372,8 @@ const keys = keymap.of([
   { key: 'Mod-Shift-Enter', run: (v) => thenInsert(v, insertAbove(v)) },
   { key: 'Alt-Shift-Enter', run: (v) => thenInsert(v, insertAbove(v)) },
   // in insert mode, TAB / S-TAB on a list item indent and outdent it (unless TAB accepts a completion)
-  { key: 'Tab', run: (v) => insertMode(v) && completionStatus(v.state) == null && onItem(v.state) && demote(v) },
+  // ('pending' is a query running after a keystroke, with no popup yet: TAB is still ours)
+  { key: 'Tab', run: (v) => insertMode(v) && completionStatus(v.state) !== 'active' && onItem(v.state) && demote(v) },
   { key: 'Shift-Tab', run: (v) => insertMode(v) && onItem(v.state) && promote(v) },
 ]);
 
