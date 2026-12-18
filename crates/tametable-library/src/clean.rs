@@ -4,7 +4,7 @@ use regex::Regex;
 
 /// Words that follow a line-end hyphen and keep it: `c’est-` / `à-dire`,
 /// `peut-` / `être`, inversions like `dit-` / `il`.
-const KEEP_HYPHEN_BEFORE: &[&str] = &[
+pub(crate) const KEEP_HYPHEN_BEFORE: &[&str] = &[
     "à", "être", "il", "ils", "elle", "elles", "on", "t", "ce", "je", "tu", "nous", "vous", "là",
     "ci", "même", "mêmes", "y",
 ];
@@ -77,9 +77,9 @@ fn join_hyphen(line: &str, next: &str) -> Option<String> {
 }
 
 /// Characters that end a sentence (or a line that introduces a list).
-const ENDERS: &[char] = &['.', '!', '?', ':', '»', '…', ';'];
+pub(crate) const ENDERS: &[char] = &['.', '!', '?', ':', '»', '…', ';'];
 /// Bullet glyphs PDFs use; a bullet starts a list item of its own.
-const BULLETS: &[char] = &['•', '◦', '▪', '●', '■', '·', '‣', '○'];
+pub(crate) const BULLETS: &[char] = &['•', '◦', '▪', '●', '■', '·', '‣', '○'];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -230,7 +230,7 @@ fn join_continuations(blocks: Vec<String>) -> Vec<String> {
 }
 
 /// A paragraph that Markdown would take for syntax gets a backslash.
-fn escape_markdown(p: &str) -> String {
+pub(crate) fn escape_markdown(p: &str) -> String {
     let rule = p.len() >= 3 && p.chars().all(|c| matches!(c, '-' | '=' | '_' | '*' | ' '));
     if rule || p.starts_with(['#', '>', '|']) {
         format!("\\{p}")

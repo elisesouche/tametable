@@ -6,7 +6,7 @@
 //! Pure functions over units and the TOC; nothing here touches the disk.
 
 use crate::toc::TocEntry;
-use crate::units::Unit;
+use crate::units::{Method, Unit};
 use serde::{Deserialize, Serialize};
 
 /// The longest section, in pages. A longer chapter gives way to its
@@ -276,15 +276,27 @@ pub fn section_of(sections: &[DocSection], idx: usize) -> Option<&DocSection> {
 }
 
 /// The text of the section's pages as one Markdown document.
-pub fn compose(units: &[Unit], sec: &DocSection) -> Composed {
-    let mut lines: Vec<String> = Vec::new();
-    let mut pages = Vec::new();
+///
+/// `prose` is for pages read off a layout (PDF, OCR): there the printed page
+/// number goes, paragraphs a column break cut in two go back together, and
+/// the short unpunctuated lines that stand over a paragraph become headings
+/// (one level under the TOC heading above them). Markdown sources keep
+/// their own structure.
+pub fn compose(units: &[Unit], sec: &DocSection, prose: bool) -> Composed {
+    /// Marks a heading the TOC put there, which keeps its level.
+    const TOC: char = '\u{1}';
+    // the level of the last heading, for the titles found in the text
+    let mut level = 1;
+    let mut paged: Vec<(String, Vec<String>)> = Vec::new();
     let pages_of = units
         .iter()
         .enumerate()
         .skip(sec.first)
         .take(sec.last + 1 - sec.first);
     for (idx, u) in pages_of {
+        // Pages read off the page layout already come as paragraphs and
+        // titles; those OCR read are plain text, and get the guessing.
+        let guess = prose && u.method == Method::Ocr;
         let mut paras: Vec<String> = u
             .text
             .split("\n\n")
@@ -292,27 +304,62 @@ pub fn compose(units: &[Unit], sec: &DocSection) -> Composed {
             .filter(|p| !p.is_empty())
             .flat_map(split_heading_line)
             .collect();
+        if guess {
+            drop_page_number(&mut paras);
+        }
         if idx == sec.first
             && let Some(own) = &sec.own
-            && let Some((i, n)) = find_title(&paras, own, 3)
         {
-            paras.drain(i..i + n);
-        }
-        for h in sec.headings.iter().filter(|h| h.unit == idx) {
-            let md = format!("{} {}", "#".repeat(h.level), h.title);
-            match find_title(&paras, &h.title, paras.len()) {
-                Some((i, n)) => {
-                    paras.splice(i..i + n, [md]);
-                }
-                None => paras.insert(0, md),
+            if let Some((i, n)) = find_title(&paras, own, 3) {
+                paras.drain(i..i + n);
+            } else if prose && let Some((i, rest)) = find_title_prefix(&paras, own, 3) {
+                paras[i] = rest;
             }
         }
+        for h in sec.headings.iter().filter(|h| h.unit == idx) {
+            let md = format!("{TOC}{} {}", "#".repeat(h.level), h.title);
+            if let Some((i, n)) = find_title(&paras, &h.title, paras.len()) {
+                paras.splice(i..i + n, [md]);
+            } else if prose
+                && let Some((i, rest)) = find_title_prefix(&paras, &h.title, paras.len())
+            {
+                paras.splice(i..=i, [md, rest]);
+            } else {
+                paras.insert(0, md);
+            }
+        }
+        if guess {
+            paras = join_cut_paragraphs(paras);
+            promote_titles(&mut paras, &mut level);
+        }
+        paged.push((u.loc.clone(), paras));
+    }
+    // The titles found in the pages sit one level under the section's own
+    // (the TOC's sub-entries are `##`): the shallowest of them is `##` too.
+    let depth = |p: &str| p.chars().take_while(|&c| c == '#').count();
+    let shallowest = paged
+        .iter()
+        .flat_map(|(_, ps)| ps)
+        .filter(|p| p.starts_with('#'))
+        .map(|p| depth(p))
+        .min();
+    let mut lines: Vec<String> = Vec::new();
+    let mut pages = Vec::new();
+    for (loc, paras) in paged {
+        let paras: Vec<String> = paras
+            .into_iter()
+            .map(|p| match (p.strip_prefix(TOC), shallowest) {
+                (Some(toc), _) => toc.to_string(),
+                (None, Some(min)) if p.starts_with('#') => {
+                    let d = (2 + depth(&p) - min).min(6);
+                    format!("{}{}", "#".repeat(d), &p[depth(&p)..])
+                }
+                _ => p,
+            })
+            .collect();
         // an empty page points at where the next one starts
         let start = if lines.is_empty() { 0 } else { lines.len() + 1 };
-        pages.push(PageMark {
-            loc: u.loc.clone(),
-            line: start,
-        });
+        pages.push(PageMark { loc, line: start });
         if paras.is_empty() {
             continue;
         }
@@ -324,6 +371,141 @@ pub fn compose(units: &[Unit], sec: &DocSection) -> Composed {
     let mut text = lines.join("\n");
     text.push('\n');
     Composed { text, pages }
+}
+
+/// The printed page number, a paragraph of digits alone at the top or the
+/// bottom of the page: the margin shows the page already.
+fn drop_page_number(paras: &mut Vec<String>) {
+    let folio = |p: &String| p.len() <= 4 && p.chars().all(|c| c.is_ascii_digit());
+    if paras.last().is_some_and(folio) {
+        paras.pop();
+    }
+    if paras.first().is_some_and(folio) {
+        paras.remove(0);
+    }
+}
+
+/// Short words a title does not end on: a line ending with one was cut.
+const OPEN_WORDS: &[&str] = &[
+    "à", "au", "aux", "de", "des", "du", "d", "en", "et", "la", "le", "les", "l", "ou", "par",
+    "pour", "sur", "un", "une", "dans", "avec", "que", "qui", "son", "sa", "ses", "leur", "leurs",
+    "ce", "ces", "cet", "cette", "mon", "ma", "mes", "ton", "ta", "tes", "notre", "nos", "votre",
+    "vos", "se", "ne", "pas", "plus", "il", "elle", "ils", "elles", "on", "nous", "vous", "dont",
+    "où", "y", "est", "sont", "the", "of", "and", "a", "an", "to", "in",
+];
+
+/// A plain paragraph (not a heading, a list or an escaped line).
+fn is_text(p: &str) -> bool {
+    !p.starts_with(['#', '\\', '-'])
+}
+
+/// Long enough, and ending like a sentence: a paragraph of prose.
+fn is_prose(p: &str) -> bool {
+    let n = p.chars().count();
+    n >= 80 || (n >= 40 && p.ends_with(crate::clean::ENDERS))
+}
+
+/// A title as the page prints it: one short line, a capital first, no
+/// sentence punctuation at the end and no word left hanging.
+fn looks_like_title(p: &str) -> bool {
+    let n = p.chars().count();
+    let last_word = p
+        .rsplit(|c: char| !c.is_alphabetic())
+        .find(|w| !w.is_empty())
+        .unwrap_or("");
+    let words: Vec<&str> = p.split_whitespace().collect();
+    // `Durée : 1 minute`, a field of a stat block (but `Le mentor : Barduk`)
+    let field = p
+        .split_once(" : ")
+        .is_some_and(|(_, v)| !v.starts_with(char::is_uppercase));
+    // `Mage immoral 8`: a page number or a note call came along
+    let number = words
+        .iter()
+        .skip(1)
+        .any(|w| w.chars().all(|c| c.is_ascii_digit()));
+    // `KaPor`, `Le#2565`: words mixed up by the layout or a watermark
+    let garbled = p.contains(['#', '@', '|'])
+        || words.iter().any(|w| {
+            w.chars()
+                .zip(w.chars().skip(1))
+                .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
+        });
+    // `etc. ! Vous pouvez`: a sentence ends inside
+    let sentence = [". ", "! ", "? ", "; "].iter().any(|s| p.contains(s));
+    (3..=60).contains(&n)
+        && is_text(p)
+        && !p.contains('\n')
+        && words.len() <= 8
+        && !(field || number || garbled || sentence)
+        && p.starts_with(|c: char| c.is_uppercase())
+        && !p.ends_with(|c: char| crate::clean::ENDERS.contains(&c) || matches!(c, ',' | '(' | '«'))
+        && !OPEN_WORDS.contains(&last_word.to_lowercase().as_str())
+}
+
+/// A paragraph that stops on a lower-case word with no punctuation goes on
+/// in the next one, which a column or a frame put apart (`…l’esprit du` /
+/// `Simulacre et ainsi…`).
+fn join_cut_paragraphs(paras: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(paras.len());
+    for p in paras {
+        if let Some(prev) = out.last_mut()
+            && is_text(prev)
+            && !prev.contains('\n')
+            && prev.chars().count() >= 60
+            && prev.ends_with(|c: char| c.is_lowercase() || c == ',')
+            && is_text(&p)
+            && p.starts_with(char::is_alphabetic)
+            && is_prose(&p)
+        {
+            prev.push(' ');
+            prev.push_str(&p);
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Titles over a paragraph of prose become headings, one level under the
+/// last heading (`level`, carried from page to page).
+fn promote_titles(paras: &mut [String], level: &mut usize) {
+    for i in 0..paras.len() {
+        let p = &paras[i];
+        if p.starts_with('#') {
+            *level = p.chars().take_while(|&c| c == '#').count();
+        } else if looks_like_title(p)
+            && paras
+                .get(i + 1)
+                .is_some_and(|n| is_prose(n) || n.starts_with("- "))
+        {
+            paras[i] = format!("{} {p}", "#".repeat((*level + 1).min(6)));
+        }
+    }
+}
+
+/// A title the PDF glued to the words after it (`La nature des Nephilim Le
+/// Ka`): the paragraph's index and what follows the title.
+fn find_title_prefix(paras: &[String], title: &str, within: usize) -> Option<(usize, String)> {
+    let want = key(title);
+    if want.is_empty() {
+        return None;
+    }
+    for (i, p) in paras.iter().enumerate().take(within) {
+        if !key(p).starts_with(&want) {
+            continue;
+        }
+        for (at, _) in p.match_indices(char::is_whitespace) {
+            let k = key(&p[..at]);
+            if k == want {
+                let rest = p[at..].trim();
+                return (!rest.is_empty()).then(|| (i, rest.to_string()));
+            }
+            if k.len() > want.len() {
+                break;
+            }
+        }
+    }
+    None
 }
 
 /// A Markdown heading glued to the text below it is a paragraph of its own.
@@ -484,6 +666,13 @@ mod tests {
         }
     }
 
+    fn ocr(loc: &str, text: &str) -> Unit {
+        Unit {
+            method: Method::Ocr,
+            ..unit(loc, text)
+        }
+    }
+
     #[test]
     fn compose_places_headings_and_page_lines() {
         let units = vec![
@@ -501,7 +690,7 @@ mod tests {
         ];
         let s = sections(&toc, &locs(3), 15, 0);
         assert_eq!(s.len(), 1);
-        let c = compose(&units, &s[0]);
+        let c = compose(&units, &s[0], false);
         assert_eq!(
             c.text,
             "Premier paragraphe.\n\n## Pouvoirs du Feu\n\nSuite.\n\n## Braises\n\nPage trois.\n"
@@ -538,10 +727,72 @@ mod tests {
         ];
         let l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
         let s = sections(&toc, &l, 15, 0);
-        let c = compose(&units, &s[0]);
+        let c = compose(&units, &s[0], false);
         assert_eq!(
             c.text,
             "brûle\n\n## Autre\n\nencore\n\n## Les sociétés secrètes\n\nTexte.\n"
+        );
+    }
+
+    #[test]
+    fn compose_prose_pages() {
+        let long = "Les Nephilim sont des êtres immatériels faits des champs magiques qui animent la Terre.";
+        let units = vec![
+            ocr(
+                "32",
+                &format!(
+                    "32\n\nLa nature des Nephilim Le Ka\n\n{long}\n\n\
+                     Lors de chaque incarnation, le Nephilim peut accéder à l’esprit du\n\n\
+                     Simulacre et ainsi augmenter ses connaissances en puisant dans sa mémoire.\n\n\
+                     La vision-Ka\n\n{long}\n\n\
+                     Guy Debord, La Société du spectacle\n\n… Fin des années 2010…"
+                ),
+            ),
+            ocr(
+                "33",
+                &format!("Les Sciences occultes\n\n- Alchimie\n- Magie\n\n{long}\n\n33"),
+            ),
+        ];
+        let toc = [e("La nature des Nephilim", 1, 32)];
+        let l: Vec<String> = ["32", "33"].map(String::from).to_vec();
+        let s = sections(&toc, &l, 15, 0);
+        let c = compose(&units, &s[0], true);
+        assert_eq!(
+            c.text,
+            format!(
+                "## Le Ka\n\n{long}\n\n\
+                 Lors de chaque incarnation, le Nephilim peut accéder à l’esprit du \
+                 Simulacre et ainsi augmenter ses connaissances en puisant dans sa mémoire.\n\n\
+                 ## La vision-Ka\n\n{long}\n\n\
+                 Guy Debord, La Société du spectacle\n\n… Fin des années 2010…\n\n\
+                 ## Les Sciences occultes\n\n- Alchimie\n- Magie\n\n{long}\n"
+            )
+        );
+        let marks: Vec<_> = c.pages.iter().map(|p| (p.loc.as_str(), p.line)).collect();
+        assert_eq!(marks, [("32", 0), ("33", 14)]);
+        // the same pages as a Markdown source are left alone
+        let c = compose(&units, &s[0], false);
+        assert!(c.text.starts_with("32\n\nLa nature des Nephilim Le Ka\n"));
+    }
+
+    #[test]
+    fn compose_layout_pages_keep_their_titles() {
+        // titles come from the extractor at its own levels: the shallowest
+        // of them is `##`, the TOC's sub-entries keep the TOC's level
+        let units = vec![
+            unit(
+                "1",
+                "## Le Feu\n\n### Le Ka\n\nTexte du Ka.\n\n#### Détail\n\nUn Détail.\n\n7\n\nQuelques mots d’une ligne",
+            ),
+            unit("2", "### La vision\n\nSuite."),
+        ];
+        let toc = [e("Le Feu", 1, 1), e("Braises", 2, 2)];
+        let s = sections(&toc, &locs(2), 15, 0);
+        let c = compose(&units, &s[0], true);
+        assert_eq!(
+            c.text,
+            "## Le Ka\n\nTexte du Ka.\n\n### Détail\n\nUn Détail.\n\n7\n\n\
+             Quelques mots d’une ligne\n\n## Braises\n\n## La vision\n\nSuite.\n"
         );
     }
 }

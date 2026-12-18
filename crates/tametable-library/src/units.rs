@@ -6,6 +6,7 @@
 
 use crate::assess::{Flag, assess, reclassify};
 use crate::clean::{clean, reflow};
+use crate::layout;
 use crate::manifest::{Book, Format, Manifest, ext};
 use crate::toc::{self, TocEntry};
 use anyhow::{Context, bail};
@@ -95,7 +96,7 @@ impl Ocr {
 }
 
 /// Bumped whenever extraction or cleaning changes, to invalidate caches.
-pub const EXTRACT_VERSION: u32 = 4;
+pub const EXTRACT_VERSION: u32 = 5;
 
 /// A key that changes whenever the source, the cleaning rules or the OCR
 /// that could apply to it change.
@@ -177,8 +178,22 @@ pub fn extract_with(
     let src = m.source(b);
     let format = b.format(m.root());
     let mut notes = Vec::new();
+    // the text already comes as Markdown (paragraphs, titles): no reflow
+    let mut laid_out = false;
     let raw: Vec<(String, String)> = match format {
-        Format::Pdf => pages(&pdftotext(&src)?),
+        Format::Pdf => match layout::extract(&src, &strip) {
+            Ok(p) => {
+                laid_out = true;
+                p
+            }
+            Err(e) => {
+                notes.push(format!(
+                    "{}: page layout unavailable, plain text used ({e:#})",
+                    b.id
+                ));
+                pages(&pdftotext(&src)?)
+            }
+        },
         Format::Images => source_files(&src)?
             .iter()
             .enumerate()
@@ -200,7 +215,7 @@ pub fn extract_with(
     let wrapped = matches!(format, Format::Pdf | Format::Images);
     let mut units: Vec<Unit> = raw
         .into_iter()
-        .map(|(loc, text)| finish(loc, &text, &strip, wrapped))
+        .map(|(loc, text)| finish(loc, &text, &strip, wrapped && !laid_out))
         .collect();
     reclassify(&mut units);
 

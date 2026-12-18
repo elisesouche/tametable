@@ -17,6 +17,7 @@ pub mod assess;
 pub mod clean;
 pub mod doc;
 pub mod index;
+pub mod layout;
 pub mod manifest;
 pub mod toc;
 pub mod units;
@@ -410,7 +411,11 @@ impl Library {
             .get(at)
             .ok_or_else(|| anyhow!("book {id:?} has no text"))?;
         let units = self.units(id)?;
-        let Composed { text, pages } = doc::compose(&units, section);
+        let prose = matches!(
+            self.book(id)?.format(self.manifest.root()),
+            Format::Pdf | Format::Images
+        );
+        let Composed { text, pages } = doc::compose(&units, section, prose);
         let near = |s: &DocSection| SectionRef {
             slug: s.slug.clone(),
             title: s.title.clone(),
