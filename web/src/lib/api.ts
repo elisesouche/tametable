@@ -9,6 +9,7 @@ import type {
   LibraryJob,
   LinkEdge,
   Mention,
+  RecordHit,
   PlaceFeature,
   SceneGraph,
   Section,
@@ -61,6 +62,8 @@ export const api = {
       file,
     ),
   backlinks: (id: string) => call<Summary[]>('GET', `/api/backlinks?${q(id)}`),
+  searchRecords: (query: string, limit = 40) =>
+    call<RecordHit[]>('GET', `/api/search?${new URLSearchParams({ q: query, limit: String(limit) })}`),
   mentions: (id: string) => call<Mention[]>('GET', `/api/mentions?${q(id)}`),
   linkMention: (m: { from: string; target: string; start: number; end: number }) =>
     call<{ hash: string }>('POST', '/api/record/link-mention', m),

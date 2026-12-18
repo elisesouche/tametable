@@ -4,6 +4,7 @@
 pub mod config;
 pub mod markdown;
 pub mod recents;
+pub mod search;
 pub mod settings;
 pub mod vault;
 

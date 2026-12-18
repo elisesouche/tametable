@@ -85,6 +85,15 @@ export interface LinkEdge {
   to: string;
 }
 
+/** A record matching a full-text search (`/api/search`). */
+export interface RecordHit {
+  id: string;
+  score: number;
+  snippet: string;
+  /** UTF-16 ranges in `snippet`. */
+  highlights: [number, number][];
+}
+
 /** A plain-text mention of a record that is not a link yet (`/api/mentions`). */
 export interface Mention {
   from: string;

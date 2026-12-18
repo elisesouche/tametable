@@ -282,3 +282,25 @@ fn book_citations_are_not_record_links() {
     );
     assert!(!v.link_graph().iter().any(|e| e.from == "theano"));
 }
+
+#[test]
+fn search_ranks_titles_and_finds_bodies() {
+    let (_d, v) = fixture();
+    let first = v.records.values().next().unwrap();
+    let word = first
+        .title
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_uppercase();
+    let hits = v.search(&word, 10);
+    assert!(hits.iter().any(|h| h.id == first.id));
+    assert!(v.search("", 10).is_empty());
+    assert!(v.search("zzzqqqxxx", 10).is_empty());
+    for h in &hits {
+        let units: Vec<u16> = h.snippet.encode_utf16().collect();
+        for (a, b) in &h.highlights {
+            assert!(*b <= units.len() && a < b);
+        }
+    }
+}

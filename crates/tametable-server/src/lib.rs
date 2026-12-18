@@ -273,6 +273,18 @@ async fn link_mention(State(s): State<AppState>, Json(b): Json<LinkMentionBody>)
     reply(json!({ "hash": hash }))
 }
 
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+/// Full-text search over the records (the UI joins hits to its summaries).
+async fn search_records(State(s): State<AppState>, Query(q): Query<SearchQuery>) -> ApiResult {
+    let v = s.vault.read().await;
+    reply(v.search(&q.q, q.limit.unwrap_or(40).min(200)))
+}
+
 async fn scene_graph(State(s): State<AppState>) -> ApiResult {
     reply(s.vault.read().await.scene_graph())
 }
@@ -377,6 +389,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/record/link-mention", post(link_mention))
         .route("/backlinks", get(backlinks))
         .route("/mentions", get(mentions))
+        .route("/search", get(search_records))
         .route("/graph/scenes", get(scene_graph))
         .route("/graph/links", get(link_graph))
         .route("/places", get(places))

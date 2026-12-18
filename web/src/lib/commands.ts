@@ -1,6 +1,6 @@
 // Commands and their Doom-style leader bindings (SPC …).
 import { api, ApiError } from './api';
-import { nextTarget, resolve, streetViewUrl } from './links';
+import { markRanges, nextTarget, resolve, streetViewUrl } from './links';
 import * as outline from './cm/outline';
 import { findBook, glossary, searchLibrary } from './library';
 import { isSide, isTab, setHashId, SIDES, store, type Panel, type PaletteItem } from './store.svelte';
@@ -423,6 +423,7 @@ export function commands(): Command[] {
     { keys: 'v v', label: 'Switch vault', run: switchVault },
     { keys: 'h', label: 'Campaign home', run: () => store.open('campaign') },
     { keys: 'n n', label: 'New record', run: () => newRecord() },
+    { keys: 'n j', label: 'Open the journal (today\'s entry)', run: openJournal },
     { keys: 'n c', label: 'New sub-note of this record', run: newChild },
     { keys: 'n s', label: 'New scene after this one', run: () => newScene(store.current) },
     { keys: 'r l', label: 'Link this scene to a next scene', run: () => connectScene() },
@@ -456,6 +457,7 @@ export function commands(): Command[] {
     { keys: 't l', label: 'Toggle local graph panel', run: () => store.toggleSide('local') },
     { keys: 'o e', label: 'Editor', run: () => store.focus('editor') },
     ...[...store.tabs, ...SIDES].map((p) => ({ keys: `o ${TAB_KEYS[p.id]}`, label: p.label, run: () => store.focus(p.id) })),
+    { keys: 's s', label: 'Search the records (full text)', run: () => searchRecords() },
     { keys: 's r', label: 'Search the library (rules, lore)', run: () => searchLibrary() },
     { keys: 's g', label: 'Glossary of the books', run: glossary },
     { keys: 'f b', label: 'Open a book', run: findBook },
@@ -592,4 +594,57 @@ async function chat(resume: boolean) {
   } catch (e) {
     store.notify(`Chat: ${(e as Error).message}`);
   }
+}
+
+/** Full-text search over the records (`SPC s s`): titles, aliases, tags and bodies. */
+export function searchRecords(initial = '') {
+  store.search(
+    'Search records',
+    async (q) =>
+      (await api.searchRecords(q))
+        .map((h): PaletteItem | null => {
+          const r = store.byId.get(h.id);
+          if (!r) return null;
+          return {
+            label: r.title,
+            hint: r.parent ? `${store.kindLabel(r.kind)} › ${store.byId.get(r.parent)?.title ?? r.parent}` : store.kindLabel(r.kind),
+            detailHtml: h.snippet ? markRanges(h.snippet, h.highlights) : undefined,
+            run: () => store.open(r.id),
+          };
+        })
+        .filter((i): i is PaletteItem => !!i),
+    initial,
+  );
+}
+
+const JOURNAL = 'journal';
+
+/**
+ * The global journal (`SPC n j`): one note, `notes/journal.md`, created on
+ * first use. Opening it adds a `## YYYY-MM-DD` heading for today if the last
+ * one is older, and puts the cursor at the end, ready to write.
+ */
+export function openJournal() {
+  return guard(async () => {
+    if (!store.byId.has(JOURNAL)) {
+      await api.create({ kind: 'note', title: 'Journal' });
+      await store.refresh();
+    }
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const heading = `## ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const { record, text } = await api.record(JOURNAL);
+    if (!text.split('\n').some((l) => l.trim() === heading)) {
+      await api.save(JOURNAL, `${text.replace(/\s*$/, '')}\n\n${heading}\n\n`, record.hash);
+    }
+    store.open(JOURNAL);
+    store.focus('editor');
+    // The editor loads the record asynchronously: wait for it, then go to the end.
+    setTimeout(
+      outline.onEditor((v) => {
+        v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true });
+      }),
+      250,
+    );
+  });
 }

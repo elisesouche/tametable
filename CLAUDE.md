@@ -12,7 +12,7 @@ recent records, link previews, unlinked mentions). The books and LLM work (plan
 library (extract, index, search), rules UI, MCP server, chat launcher, `library enrich`. Enrich has only run against a fake
 `claude`: the first real run waits for the user's OK on the `--dry-run` numbers.
 Work lands on `master`; the user decides when to commit and push.
-Next under discussion: a session journal (`SPC n j`) and a campaign status (e.g. Nephilim's effet RK).
+Journal (`SPC n j`, `openJournal` in commands.ts: the note `journal`, a `## date` heading per day) and records search (`SPC s s`) are in. Next under discussion: a campaign status (e.g. Nephilim's effet RK).
 
 ## Product decisions (made with the user; don't reopen them)
 
@@ -233,7 +233,7 @@ The Org importer was removed. `~/documents/ttrpg/Nephilim/plerome-vault` was wri
 
 ## Known gaps / TODO
 
-- **Search:** the books have full-text search (`SPC s r`); the records don't yet (`SPC s s` is not bound; tantivy is already a dependency).
+- **Search:** books: `SPC s r` (tantivy). Records: `SPC s s`, `Vault::search` (core `search.rs`, folded substring scan, files read per query), `GET /api/search?q=`.
 - **Focus messages:** incoming `focus` WebSocket messages are ignored by the UI.
 - **Place mini-map:** the planned mini-map in the place header was replaced by the main map flying to the place. The pin of the current place is draggable.
 - **Geocoding** goes through OpenStreetMap Nominatim, the only outbound call besides map tiles (OpenFreeMap). It sends the query text only, runs when the user asks (`SPC m a` search, `SPC m g` from the `address` field, or `tametable geocode <vault> [--force] [--dry-run]`), at most 1 request per second, with an in-memory cache. The code is `crates/tametable-server/src/geocode.rs`; `GET /api/geocode?q=` serves the UI.
