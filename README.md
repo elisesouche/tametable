@@ -181,17 +181,39 @@ characters/ pcs/ factions/ items/ sessions/ notes/ handouts/`. A record is
 sub-notes. Links are `[[id]]` or `[[id|text]]`. Scenes chain with
 `next: [other-scene]` in the frontmatter; places carry `geo: [lat, lon]`.
 
+**Templates.** A new record of a kind starts from `.tametable/templates/<kind>.md`
+when that file exists (`character.md`, `scene.md`…): its frontmatter keys are
+kept and its `title` set, and `{{title}}` and `{{date}}` (today, `YYYY-MM-DD`)
+are replaced in its text. For instance:
+
+```markdown
+---
+title: x
+factions: []
+places: []
+---
+
+# {{title}}
+
+## Apparence
+
+## Ce qu'il veut
+```
+
 ### Keys
 
 Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
-`SPC` opens the command menu everywhere (Doom-style, with a which-key popup):
+`SPC` opens the command menu everywhere (Doom-style, with a which-key popup;
+`DEL` goes back up a level, `ESC` or `C-g` quits):
 
 | Keys | |
 |---|---|
-| `SPC SPC`, `SPC f f` | find record (`SPC f s/p/c/j/n/e/h`: by kind) |
+| `SPC SPC`, `SPC f f` | find record (`SPC f s/p/c/j/n/e/h`: by kind; `#tag` matches tags) |
+| `SPC f t` | find records by tag |
+| `SPC s s` | search the records' text; a hit opens at its line |
 | `SPC ,`, `SPC f r` | recent records, most recent first (`SPC , RET` goes back to the previous one) |
 | `M-x`, `SPC :` | run any command by name |
-| `gd`, click | follow link; `C-o` / `C-i` back / forward |
+| `gd`, click | follow link (`[[id#heading]]` lands on the heading); `C-o` / `C-i` back / forward |
 | `K`, hover | preview a link: its title, kind and the start of its text (`ESC` or any move closes it) |
 | `[[` (insert) | link completion: `C-n` / `C-p` move, `TAB` or `RET` accepts, `ESC` closes and leaves insert mode |
 | `SPC n n`, `SPC n c`, `SPC n s` | new record, new sub-note, new scene after this one |
@@ -215,7 +237,9 @@ left pane. Drag the dividers to resize; the layout is remembered.
 Unlinked mentions: the backlinks panel lists the plain-text occurrences of the
 record's title or aliases (3 characters or more; case and accents ignored) in
 records that don't link to it yet; `link` turns one into `[[id]]`, or
-`[[id|text]]` when the text differs from the title.
+`[[id|text]]` when the text differs from the title. Click a mention's text, or a
+heading of the outline, to open the record there. The footer says `offline`
+while the server is unreachable; the UI catches up by itself when it is back.
 
 The scene graph flows top to bottom: `j/k` follow edges, `h/l` within a row, `Enter` opens, `a` adds
 a scene after the selected one, `c` links the selected scene to another.
