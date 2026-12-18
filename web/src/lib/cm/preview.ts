@@ -3,6 +3,7 @@
 import { StateEffect, StateField, type Extension } from '@codemirror/state';
 import { EditorView, hoverTooltip, showTooltip, type Tooltip } from '@codemirror/view';
 import { api } from '../api';
+import { pageText } from '../bookdoc';
 import { bookTarget, excerpt, locLabel, plainText, resolve, type ParsedLink } from '../links';
 import { store } from '../store.svelte';
 import type { FullRecord } from '../types';
@@ -28,16 +29,26 @@ function el(tag: string, cls: string, text = ''): HTMLElement {
 
 const plain = (line: string) => plainText(line, store.byId, store.books);
 
+/** Cited pages already fetched, by `book#loc`. */
+const pages = new Map<string, { loc: string; text: string }>();
+
 /** The text of a cited book page, at most a dozen lines. */
 async function bookPreview(book: string, loc: string | null): Promise<HTMLElement | null> {
   const b = store.books.get(book);
   if (!b) return null;
-  const [u] = await api.units(book, loc ?? undefined, 1);
+  const key = `${book}#${loc ?? ''}`;
+  let u = pages.get(key);
+  if (!u) {
+    const doc = await api.bookDoc({ book, loc });
+    const at = loc ?? doc.section.first_loc;
+    u = { loc: at, text: pageText(doc, at) };
+    pages.set(key, u);
+  }
   const dom = el('div', 'tt-preview');
   const head = el('div', 'tt-preview-head');
-  head.append(el('strong', '', b.title), el('span', 'tt-preview-kind', u ? locLabel(u.loc, b.page_offset) : ''));
+  head.append(el('strong', '', b.title), el('span', 'tt-preview-kind', locLabel(u.loc, b.page_offset)));
   dom.append(head);
-  const lines = excerpt(u?.text ?? '', null, 12, 700);
+  const lines = excerpt(u.text, null, 12, 700);
   if (!lines.length) dom.append(el('div', 'tt-preview-empty', 'No text on this page'));
   for (const line of lines) dom.append(el('div', 'tt-preview-line', line || ' '));
   return dom;

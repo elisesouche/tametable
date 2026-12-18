@@ -3,19 +3,17 @@ name = "tametable-library"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The game's books: ingestion into units, quality gate, LLM repair/enrich, full-text index"
+description = "The game's books: ingestion into units, OCR, full-text index, sections as documents"
 
 [dependencies]
 tametable-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_norway = "0.9"
 toml = "1"
 regex = "1"
 blake3 = "1"
 deunicode = "1"
 tantivy = "0.27"
-
-[dev-dependencies]
 tempfile = "3"
+

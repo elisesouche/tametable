@@ -110,14 +110,12 @@ export interface Mention {
 
 export interface BookStat {
   units: number;
-  /** Units the quality gate flagged for repair. */
-  flagged: number;
-  /** Near-empty pages of a textual book (art, titles). */
+  /** Units whose text is still bad after OCR (or that OCR never saw). */
+  unreadable: number;
+  /** Near-empty pages (art, titles). */
   sparse: number;
-  unrepaired: number;
-  repaired: number;
-  sections: number;
-  entities: number;
+  /** Units whose text came from OCR. */
+  ocr: number;
   error?: string;
 }
 
@@ -127,7 +125,7 @@ export interface Book {
   kind: string;
   format: 'pdf' | 'images' | 'text' | 'command';
   page_offset: number;
-  /** Shown as a PDF; else as its extracted text. */
+  /** The source is a PDF an external viewer can open at a page. */
   pdf: boolean;
   stat: BookStat | null;
 }
@@ -140,36 +138,60 @@ export interface LibraryInfo {
   books: Book[];
 }
 
-export interface TocEntry {
+/** One document of a book: a stretch of pages, opened like a record as `book:<book>/<slug>`. */
+export interface BookSection {
+  book: string;
+  slug: string;
   title: string;
+  /** Titles of the enclosing chapters, outermost first. */
+  path: string[];
   level: number;
-  /** Locator of the section's first unit. */
-  start: string;
+  /** Index of its first and last unit. */
+  first: number;
+  last: number;
+  first_loc: string;
+  last_loc: string;
 }
 
-export interface Section extends TocEntry {
-  end: string;
-  entities: string[];
-  summary: string;
-  file: string;
-}
-
-export interface Unit {
+export interface PageMark {
   loc: string;
+  /** 0-based line of the composed text where the page starts. */
+  line: number;
+}
+
+export interface SectionRef {
+  slug: string;
+  title: string;
+}
+
+/** A section composed into one Markdown text. */
+export interface BookDoc {
+  book: string;
+  section: BookSection;
+  /** Position of the section in the book (0-based) and how many there are. */
+  index: number;
+  count: number;
   text: string;
-  method: 'extracted' | 'llm' | 'user';
-  flag?: 'empty' | 'garbled' | 'fragmented' | 'sparse';
+  pages: PageMark[];
+  prev: SectionRef | null;
+  next: SectionRef | null;
+}
+
+/** A record citing a page of a section. */
+export interface BookCite {
+  id: string;
+  title: string;
+  kind: string;
+  loc: string;
 }
 
 export interface Hit {
-  doctype: 'unit' | 'section' | 'entity';
   book: string;
   book_title: string;
   kind: string;
   loc: string;
   /** `p. 42` (printed page) or `§ anchor`. */
   label: string;
-  title: string;
   snippet: string;
   /** UTF-16 ranges in `snippet`. */
   highlights: [number, number][];
@@ -177,34 +199,30 @@ export interface Hit {
   citation: string;
 }
 
-export interface EntityHit {
-  book: string;
-  book_title: string;
-  name: string;
-  type: string;
-  aliases: string[];
-  note: string;
-  locs: string[];
+/** The re-index, started from the Library tab. */
+/** What a running build is doing (the start-up one or a task started here). */
+export interface LibraryProgress {
+  phase: 'extracting' | 'indexing' | 'saving';
+  /** Books in the manifest, and how many are through the current phase. */
+  books: number;
+  done: number;
+  /** The books being extracted right now. */
+  active: { book: string; step: 'reading text' | 'OCR' | 'outline'; done: number; total: number }[];
 }
 
-/** A long library task started from the Library tab. */
+export interface LibraryStatus {
+  job: LibraryJob | null;
+  building: boolean;
+  progress: LibraryProgress | null;
+  /** Seconds since the build started. */
+  elapsed: number | null;
+}
+
 export interface LibraryJob {
-  kind: 'index' | 'enrich';
+  kind: 'index';
   scope: string;
   running: boolean;
   log: string[];
   summary: string | null;
   failed: boolean;
-}
-
-export interface EnrichReport {
-  calls: number;
-  done: number;
-  failed: number;
-  kept: number;
-  written: number;
-  input_chars: number;
-  cost_usd: number;
-  stopped_by_budget: boolean;
-  cancelled: boolean;
 }

@@ -1,11 +1,11 @@
 //! The library end to end on text sources (no pdftotext needed): extract,
-//! index, search, repairs replacing extracted text, incremental rebuilds.
+//! index, search, incremental rebuilds, sections as documents, OCR of a
+//! folder of scans through a fake OCR program.
 
 use tametable_library::Library;
 use tametable_library::assess::Flag;
-use tametable_library::data::{BookData, Entity, Section, section_file};
 use tametable_library::index::Filters;
-use tametable_library::units::Method;
+use tametable_library::units::{Method, Ocr};
 
 const PAGE1: &str = "- someone@example.com - 20240806/866/1/2\n\
 Le Chariot est l’Arcane VII. Sa sapience consiste à maîtriser le Petit \
@@ -28,7 +28,7 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
     .unwrap();
     std::fs::write(
         root.join("notes.md"),
-        "# Effet RK\nLa Traque monte par paliers d’intensité.\n",
+        "# Effet RK\nLa Traque monte par paliers d’intensité.\n\n## Paliers\nUn, deux, trois.\n",
     )
     .unwrap();
     std::fs::write(
@@ -54,7 +54,7 @@ path = "notes.md"
 }
 
 #[test]
-fn extract_index_search_repair() {
+fn extract_index_search() {
     let (dir, file) = setup();
     let cache = dir.path().join("cache");
     let mut lib = Library::open_with_cache(&file, &cache).unwrap();
@@ -63,18 +63,14 @@ fn extract_index_search_repair() {
     lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
     assert_eq!(log.len(), 2, "{log:?}");
 
-    // Units: pages, watermark stripped, page 2 flagged.
+    // Units: pages, watermark stripped, page 2 a title page.
     let units = lib.units("quintessence").unwrap();
     assert_eq!(units.len(), 3);
     assert!(!units[0].text.contains("example.com"));
     assert!(units[0].flag.is_none());
-    // A near-empty page in a book of text: art or a title, not a scan.
     assert_eq!(units[1].flag, Some(Flag::Sparse));
     let st = &lib.stats()["quintessence"];
-    assert_eq!(
-        (st.units, st.flagged, st.sparse, st.unrepaired),
-        (3, 0, 1, 0)
-    );
+    assert_eq!((st.units, st.unreadable, st.sparse, st.ocr), (3, 0, 1, 0));
 
     // Search: stemmed, accent-folded, with citations and printed pages.
     let hits = lib
@@ -85,7 +81,6 @@ fn extract_index_search_repair() {
     assert_eq!(hits[0].label, "p. 0");
     assert_eq!(hits[0].citation, "[[book:quintessence#1]]");
     assert!(!hits[0].highlights.is_empty());
-    // Filters.
     let f = Filters {
         kind: Some("lore"),
         ..Default::default()
@@ -100,68 +95,114 @@ fn extract_index_search_repair() {
     lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
     assert!(log.is_empty(), "{log:?}");
 
-    // A repair replaces the extracted text, and only that book is redone.
-    let data = BookData::new(&lib.data, "quintessence");
-    data.write_generated(
-        "repaired/p0002.md",
-        "Intensité 2: les Arcanes mineurs ont repéré les Nephilim; ils sacrifient une Quête.",
-    )
-    .unwrap();
-    let mut log = vec![];
-    lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
-    assert_eq!(log.len(), 1, "{log:?}");
-    let u = &lib.read("quintessence", "2", 1).unwrap()[0];
-    assert_eq!(u.method, Method::Llm);
-    assert!(u.flag.is_some());
-    assert_eq!(lib.stats()["quintessence"].unrepaired, 0);
-    let hits = lib
-        .search("arcanes mineurs", &Filters::default(), 10)
-        .unwrap();
-    assert_eq!(hits[0].loc, "2");
-
-    // Sections and entities are searchable, by doctype too.
-    data.write_generated(
-        "sections/01-templiers.md",
-        &section_file(&Section {
-            title: "Les ennemis".into(),
-            level: 1,
-            start: "3".into(),
-            end: "3".into(),
-            entities: vec!["Templiers".into()],
-            summary: "Les commanderies templières et leur chasse.".into(),
-            file: String::new(),
-        }),
-    )
-    .unwrap();
-    let ents = vec![Entity {
-        name: "Ordre du Temple".into(),
-        kind: "faction".into(),
-        aliases: vec!["Templiers".into()],
-        note: "Chasseurs de Nephilim.".into(),
-        locs: vec!["3".into()],
-    }];
-    data.write_generated("entities.json", &serde_json::to_string(&ents).unwrap())
-        .unwrap();
-    lib.build(false, &mut |_| {}).unwrap();
-    let f = Filters {
-        doctype: Some("section"),
-        ..Default::default()
-    };
-    let hits = lib.search("commanderie", &f, 10).unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].title, "Les ennemis");
-    assert_eq!(lib.toc("quintessence")[0].start, "3");
-    let e = lib.entity("templiers");
-    assert_eq!(e.len(), 1);
-    assert_eq!(e[0].entity.name, "Ordre du Temple");
-    assert_eq!(lib.entity("temple")[0].book, "quintessence");
-
     // A reader opened afterwards sees the index.
     let other = Library::open_with_cache(&file, &cache).unwrap();
     assert!(other.indexed());
     assert!(other.has_loc("quintessence", "3"));
     assert!(!other.has_loc("quintessence", "4"));
     assert!(other.has_loc("notes", "effet-rk"));
+}
+
+#[test]
+fn sections_are_documents() {
+    let (dir, file) = setup();
+    let mut lib = Library::open_with_cache(&file, &dir.path().join("cache")).unwrap();
+    lib.build(false, &mut |_| {}).unwrap();
+
+    // A text source's headings are its TOC; the child is a heading of the
+    // parent's document.
+    assert_eq!(lib.toc("notes").len(), 2);
+    let docs = lib.docs("notes").unwrap();
+    assert_eq!(docs.len(), 1);
+    let d = lib.doc("notes", None, Some("paliers")).unwrap();
+    assert_eq!(d.section.slug, "effet-rk");
+    assert_eq!(
+        d.text,
+        "La Traque monte par paliers d’intensité.\n\n## Paliers\n\nUn, deux, trois.\n"
+    );
+    assert!(d.pages.iter().any(|p| p.loc == "paliers" && p.line == 2));
+    assert!(d.prev.is_none() && d.next.is_none());
+
+    // A PDF-like book without a TOC is cut in plain chunks; the GM's
+    // sections.json replaces that, and is read on every call.
+    let docs = lib.docs("quintessence").unwrap();
+    assert_eq!(docs.len(), 1);
+    assert!(docs[0].title.starts_with("Pages"));
+    let book = lib.data.join("quintessence");
+    std::fs::create_dir_all(&book).unwrap();
+    std::fs::write(
+        book.join("sections.json"),
+        r#"[{"title": "Le Chariot", "level": 1, "start": "1"},
+            {"title": "Les ennemis", "level": 1, "start": "3"},
+            {"title": "Ailleurs", "level": 1, "start": "99"}]"#,
+    )
+    .unwrap();
+    let docs = lib.docs("quintessence").unwrap();
+    let titles: Vec<_> = docs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Le Chariot", "Les ennemis"]);
+    let d = lib.doc("quintessence", None, Some("3")).unwrap();
+    assert_eq!(d.section.slug, "les-ennemis");
+    assert_eq!(d.prev.unwrap().slug, "le-chariot");
+    assert!(d.text.starts_with("Les Templiers traquent"));
+    let d = lib.doc("quintessence", Some("le-chariot"), None).unwrap();
+    // the empty page 2 points where the next one would start
+    let marks: Vec<_> = d.pages.iter().map(|p| p.loc.as_str()).collect();
+    assert_eq!(marks, ["1", "2"]);
+    assert_eq!(d.next.unwrap().title, "Les ennemis");
+    assert!(lib.doc("quintessence", Some("nope"), None).is_err());
+    assert!(lib.doc("quintessence", None, Some("nope")).is_err());
+}
+
+#[test]
+fn scans_go_through_ocr_and_the_index_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("scans")).unwrap();
+    for n in ["a.png", "b.png"] {
+        std::fs::write(root.join("scans").join(n), n).unwrap();
+    }
+    std::fs::write(
+        root.join("library.toml"),
+        "[[book]]\nid = \"scan\"\ntitle = \"Scan\"\npath = \"scans\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("ocr.sh"),
+        "#!/bin/sh\necho 'Le Grand Œuvre exige que le Nephilim traverse les quatre éléments, du Feu à la Terre, \
+        en gardant intacte la mémoire de ses vies passées et de ses Simulacres successifs.'\n",
+    )
+    .unwrap();
+    let cache = root.join("cache");
+    let mut lib = Library::open_with_cache(&root.join("library.toml"), &cache).unwrap();
+
+    // Without OCR the scans stay unreadable, and the log says why.
+    let mut log = vec![];
+    lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
+    assert!(log.iter().any(|l| l.contains("tesseract")), "{log:?}");
+    assert_eq!(lib.stats()["scan"].unreadable, 2);
+    assert!(
+        lib.search("grand oeuvre", &Filters::default(), 5)
+            .unwrap()
+            .is_empty()
+    );
+
+    // With it, the pages are read and indexed, with no change to the source.
+    lib.ocr = Some(Ocr {
+        argv: vec![
+            "sh".into(),
+            root.join("ocr.sh").display().to_string(),
+            "{image}".into(),
+        ],
+    });
+    let mut log = vec![];
+    lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
+    assert!(log.iter().any(|l| l.contains("OCR read 2 of 2")), "{log:?}");
+    let st = &lib.stats()["scan"];
+    assert_eq!((st.unreadable, st.ocr), (0, 2));
+    assert_eq!(lib.units("scan").unwrap()[0].method, Method::Ocr);
+    let hits = lib.search("grand oeuvre", &Filters::default(), 5).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].book, "scan");
 }
 
 #[test]
@@ -175,5 +216,61 @@ fn book_errors_do_not_stop_the_build() {
     lib.build(false, &mut |l| log.push(l.to_string())).unwrap();
     assert!(log.iter().any(|l| l.starts_with("gone:")), "{log:?}");
     assert!(lib.stats()["gone"].error.is_some());
+    assert_eq!(lib.units("quintessence").unwrap().len(), 3);
+}
+
+#[test]
+fn build_reports_its_progress() {
+    use std::sync::Mutex;
+    use tametable_library::{Progress, Watch};
+    let (dir, file) = setup();
+    let mut lib = Library::open_with_cache(&file, &dir.path().join("cache")).unwrap();
+    let seen: Mutex<Vec<Progress>> = Mutex::new(vec![]);
+    let sink = |p: &Progress| seen.lock().unwrap().push(p.clone());
+    lib.build_with(false, &mut |_| {}, &Watch::new(&sink, None))
+        .unwrap();
+    let seen = seen.into_inner().unwrap();
+    let phases: Vec<&str> = seen.iter().map(|p| p.phase).collect();
+    // extracting, then indexing, then saving, never back
+    let rank = |s: &str| {
+        ["extracting", "indexing", "saving"]
+            .iter()
+            .position(|x| *x == s)
+    };
+    assert!(
+        phases.windows(2).all(|w| rank(w[0]) <= rank(w[1])),
+        "{phases:?}"
+    );
+    assert!(phases.contains(&"extracting") && phases.contains(&"indexing"));
+    let last = seen.last().unwrap();
+    assert_eq!((last.phase, last.books, last.done), ("saving", 2, 2));
+    assert!(last.active.is_empty());
+    assert!(
+        last.line().starts_with("saving 2/2 books"),
+        "{}",
+        last.line()
+    );
+    // a book was seen being read before it was done
+    assert!(
+        seen.iter()
+            .any(|p| p.active.iter().any(|a| a.step == "reading text"))
+    );
+}
+
+#[test]
+fn a_cancelled_build_stops_and_keeps_nothing_half_done() {
+    use std::sync::atomic::AtomicBool;
+    use tametable_library::Watch;
+    let (dir, file) = setup();
+    let mut lib = Library::open_with_cache(&file, &dir.path().join("cache")).unwrap();
+    let stop = AtomicBool::new(true);
+    let err = lib
+        .build_with(false, &mut |_| {}, &Watch::new(&|_| {}, Some(&stop)))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("stopped"), "{err:#}");
+    assert!(!lib.indexed());
+    // a later build, not cancelled, does the whole job
+    lib.build(false, &mut |_| {}).unwrap();
+    assert!(lib.indexed());
     assert_eq!(lib.units("quintessence").unwrap().len(), 3);
 }

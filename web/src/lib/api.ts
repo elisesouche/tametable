@@ -1,21 +1,19 @@
 import type {
+  BookCite,
+  BookDoc,
+  BookSection,
   Config,
-  EnrichReport,
-  EntityHit,
   FullRecord,
   Hit,
   Issue,
   LibraryInfo,
-  LibraryJob,
+  LibraryStatus,
   LinkEdge,
   Mention,
   RecordHit,
   PlaceFeature,
   SceneGraph,
-  Section,
   Summary,
-  TocEntry,
-  Unit,
 } from './types';
 
 export class ApiError extends Error {
@@ -78,25 +76,30 @@ export const api = {
   chat: (args: { id?: string; question?: string; continue?: boolean }) =>
     call<{ ok: true; terminal: string }>('POST', '/api/chat', args),
   library: () => call<{ library: LibraryInfo | null; error?: string }>('GET', '/api/library'),
-  libraryJob: () => call<{ job: LibraryJob | null }>('GET', '/api/library/job'),
+  libraryJob: () => call<LibraryStatus>('GET', '/api/library/job'),
   cancelLibraryJob: () => call<{ ok: true }>('POST', '/api/library/job/cancel', {}),
   reindex: (force = false) => call<{ ok: true }>('POST', '/api/library/index', { force }),
-  enrich: (args: { book?: string; stage?: string; dry_run?: boolean; force?: boolean; budget_usd?: number }) =>
-    call<{ ok: true } & { report?: EnrichReport; log?: string[] }>('POST', '/api/library/enrich', args),
-  toc: (book: string) =>
-    call<{ toc: TocEntry[]; sections: Section[] }>('GET', `/api/library/toc?book=${encodeURIComponent(book)}`),
-  searchBooks: (query: string, f: { book?: string; kind?: string; doctype?: string; limit?: number } = {}) => {
+  bookDocs: (book?: string) =>
+    call<BookSection[]>('GET', `/api/library/docs${book ? `?book=${encodeURIComponent(book)}` : ''}`),
+  bookDoc: (q: { book: string; section?: string; loc?: string | null }) => {
+    const p = new URLSearchParams({ book: q.book });
+    if (q.section) p.set('section', q.section);
+    else if (q.loc) p.set('loc', q.loc);
+    return call<BookDoc>('GET', `/api/library/doc?${p}`);
+  },
+  bookCitations: (book: string, section: string) =>
+    call<BookCite[]>(
+      'GET',
+      `/api/library/citations?book=${encodeURIComponent(book)}&section=${encodeURIComponent(section)}`,
+    ),
+  /** Show the book's PDF in the system's viewer, at a page. */
+  openBookExternal: (book: string, loc?: string | null) =>
+    call<{ ok: true; viewer: string; page: number }>('POST', '/api/library/open', { book, loc }),
+  searchBooks: (query: string, f: { book?: string; kind?: string; limit?: number } = {}) => {
     const p = new URLSearchParams({ q: query });
     for (const [k, v] of Object.entries(f)) if (v != null && v !== '') p.set(k, String(v));
     return call<Hit[]>('GET', `/api/library/search?${p}`);
   },
-  units: (book: string, loc?: string, count = 1) => {
-    const p = new URLSearchParams({ book, count: String(count) });
-    if (loc) p.set('loc', loc);
-    return call<Unit[]>('GET', `/api/library/units?${p}`);
-  },
-  entities: (name?: string) =>
-    call<EntityHit[]>('GET', `/api/library/entity${name ? `?name=${encodeURIComponent(name)}` : ''}`),
   geocode: (q: string) =>
     call<{ results: { label: string; lat: number; lon: number; kind: string }[] }>(
       'GET',
@@ -107,9 +110,4 @@ export const api = {
 /** URL of a vault file. */
 export function fileUrl(vaultPath: string): string {
   return '/files/' + vaultPath.split('/').map(encodeURIComponent).join('/');
-}
-
-/** URL of a library book's PDF. */
-export function bookUrl(id: string): string {
-  return '/books/' + encodeURIComponent(id);
 }

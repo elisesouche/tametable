@@ -1,5 +1,18 @@
-import { api } from './api';
-import type { Book, Config, FullRecord, Issue, LibraryInfo, LinkEdge, PlaceFeature, SceneGraph, Summary } from './types';
+import { api, ApiError } from './api';
+import { bookDocId, parseBookDocId } from './bookdoc';
+import type {
+  Book,
+  BookDoc,
+  BookSection,
+  Config,
+  FullRecord,
+  Issue,
+  LibraryInfo,
+  LinkEdge,
+  PlaceFeature,
+  SceneGraph,
+  Summary,
+} from './types';
 
 /** Tabs of the left pane. */
 export type Tab = 'tree' | 'scenes' | 'graph' | 'map' | 'library';
@@ -91,8 +104,17 @@ class Store {
   /** The game's books, when the vault's config names a library. */
   library = $state<LibraryInfo | null>(null);
   books = $derived(new Map<string, Book>((this.library?.books ?? []).map((b) => [b.id, b])));
-  /** Asks the library reader to show a book at a locator; `n` re-triggers the same place. */
-  bookFocus = $state<{ book: string; loc: string | null; n: number } | null>(null);
+  /** Every section of every book, in reading order: each opens like a record, as `book:<book>/<slug>`. */
+  bookDocs = $state<BookSection[]>([]);
+  bookSections = $derived(new Map<string, BookSection>(this.bookDocs.map((s) => [bookDocId(s.book, s.slug), s])));
+  /** The section open in the editor (set by the editor once loaded), null when a record is open. */
+  bookDoc = $state<BookDoc | null>(null);
+  /** The page under the editor's cursor in `bookDoc`. */
+  bookPage = $state<string | null>(null);
+  /** Asks the editor to put the cursor on a page of a section; `n` re-triggers the same place. */
+  bookGoto = $state<{ id: string; loc: string | null; n: number } | null>(null);
+  /** Sections fetched by `openBook`, for the editor to use at once (cleared when the library changes). */
+  bookCache = new Map<string, BookDoc>();
 
   current = $state<string | null>(null);
   /** Parsed record of `current`, set by the editor once loaded or saved. */
@@ -165,11 +187,11 @@ class Store {
     await Promise.all([this.refresh(), this.loadLibrary()]);
     this.connect();
     const fromHash = hashId();
-    const start = this.byId.has(fromHash) ? fromHash : this.byId.has('campaign') ? 'campaign' : this.records[0]?.id;
+    const start = this.byId.has(fromHash) || this.isBookDoc(fromHash) ? fromHash : this.byId.has('campaign') ? 'campaign' : this.records[0]?.id;
     if (start) this.open(start, false);
     window.addEventListener('hashchange', () => {
       const id = hashId();
-      if (id && id !== this.current && this.byId.has(id)) this.open(id);
+      if (id && id !== this.current && (this.byId.has(id) || this.isBookDoc(id))) this.open(id);
     });
   }
 
@@ -245,22 +267,53 @@ class Store {
     try {
       const { library, error } = await api.library();
       this.library = library;
+      this.bookCache.clear();
+      this.bookDocs = library ? await api.bookDocs().catch(() => []) : [];
       if (!library && this.layout.tab === 'library') this.layout.tab = 'tree';
       if (error) this.notify(`Library: ${error}`);
     } catch {
       this.library = null;
+      this.bookDocs = [];
     }
   }
 
-  /** Show `book` in the library tab, at `loc` (a page) if given; `focus` moves the keyboard there. */
-  openBook(book: string, loc: string | null = null, focus = true) {
+  /** Whether `id` names a section of a known book (`book:<book>/<slug>`) rather than a record. */
+  isBookDoc(id: string): boolean {
+    const p = parseBookDocId(id);
+    return !!p && this.books.has(p.book);
+  }
+
+  /** A title and a hint for any id the editor can show: a record or a section of a book. */
+  describe(id: string): { title: string; hint: string } | null {
+    const r = this.byId.get(id);
+    if (r) return { title: r.title, hint: this.kindLabel(r.kind) };
+    const s = this.bookSections.get(id);
+    if (!s) return null;
+    const book = this.books.get(s.book)?.title ?? s.book;
+    return { title: s.title, hint: [book, ...s.path].join(' › ') };
+  }
+
+  /** Open a book in the editor, at the section holding `loc` (a page, or a text source's anchor), else its first. */
+  async openBook(book: string, loc: string | null = null) {
     if (!this.books.has(book)) return this.notify(`No book "${book}" in the library`);
-    this.bookFocus = { book, loc, n: (this.bookFocus?.n ?? 0) + 1 };
-    if (focus) this.focus('library');
-    else {
-      this.layout.left = true;
-      this.layout.tab = 'library';
+    try {
+      const doc = await api.bookDoc({ book, loc });
+      const id = bookDocId(book, doc.section.slug);
+      this.bookCache.set(id, doc);
+      this.bookGoto = { id, loc, n: (this.bookGoto?.n ?? 0) + 1 };
+      this.open(id);
+      this.focus('editor');
+    } catch (e) {
+      this.notify(e instanceof ApiError ? e.message : String(e));
     }
+  }
+
+  /** Open one section of a book in the editor. */
+  openSection(book: string, slug: string, loc: string | null = null) {
+    const id = bookDocId(book, slug);
+    this.bookGoto = { id, loc, n: (this.bookGoto?.n ?? 0) + 1 };
+    this.open(id);
+    this.focus('editor');
   }
 
   toggleLeft() {

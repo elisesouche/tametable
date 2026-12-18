@@ -109,38 +109,30 @@ tametable library init ~/documents/ttrpg/Nephilim   # starter manifest listing e
 tametable library index <vault>    # extract (pdftotext) and index; incremental
 tametable library check <vault> -v # pages per book, and those extraction got wrong
 tametable library search "pesée de Maât" --target <vault>
-tametable library enrich <vault> --dry-run   # see below
 ```
 
-Extraction keeps one *unit* per page (per heading for text sources). A quality
-gate flags pages whose text is missing or garbled: scans, broken text layers.
-The extracted text lives in the cache (`~/.cache/tametable/library/`); search is
-local and French-aware (stemming, accents and stop words ignored).
+Extraction keeps one *unit* per page (per heading for text sources), with the
+wrapped lines of the PDF joined into paragraphs. A quality gate flags pages
+whose text is missing or garbled (scans, broken text layers) and **tesseract**
+(French + English) reads those during extraction. A page still unreadable
+after that is listed by `library check`. The extracted text lives in the cache
+(`~/.cache/tametable/library/`); search is local and French-aware (stemming,
+accents and stop words ignored). Nothing here calls an LLM.
 
-`library enrich` runs the LLM stages through `claude -p`, with your Claude
-login. It is never automatic, it is resumable, and it writes reviewable files
-next to the manifest, in `library/<book>/`:
-
-- `--repair`: each flagged page is rendered to an image that Claude
-  transcribes, into `repaired/p0042.md`.
-- `--toc`: the PDF's outline when it has one (no LLM), else Claude reads the
-  first lines of every page. Writes `sections.json`.
-- `--sections`: a summary and the named entities of each section (at most 15
-  pages a call), in `sections/NNN-slug.md`, merged into `entities.json` (the
-  glossary).
-
-With no stage flag, all three run. `--book id` limits it to some books,
-`--pages 3,7-9` repairs exactly these pages, `--budget-usd` stops once the
-reported cost reaches it, `--force` redoes what exists. A file you edited by
-hand is never overwritten; a repaired page you edit counts as yours. Models and
-parallelism come from `~/.config/tametable/settings.toml`:
+The contents of a book (its *sections*) come from `library/<book>/sections.json`
+next to the manifest when you wrote one (`[{"title", "start", "level"}]`, `start`
+being a page), else from the PDF's outline, else from the headings of a text
+source. Every section is one document in the app (at most 15 pages; longer ones
+are split in parts).
 
 ```toml
-[llm]
-command = "claude"
-repair_model = "sonnet"
-enrich_model = "haiku"
-jobs = 4
+# ~/.config/tametable/settings.toml
+[library]
+# Tesseract's command line is the default; {image} is replaced.
+# ocr = ["tesseract", "{image}", "-", "-l", "fra+eng"]
+# The PDF viewer behind `SPC l o`; {file} and {page} are replaced.
+# Default: the first of zathura, evince, okular, else xdg-open.
+# viewer = ["zathura", "--page={page}", "{file}"]
 
 [chat]
 # argv; {cwd} and {title} are replaced, the claude command line is appended.
@@ -148,21 +140,26 @@ jobs = 4
 terminal = ["kitty", "--directory", "{cwd}", "--title", "{title}", "--"]
 ```
 
-The prompts are French; put your own in `library/prompts/{repair,toc,section}.md`
-(placeholders `{book}`, `{page}`, `{file}`, `{title}`, `{range}`, `{text}`).
+In the UI, a book section opens in the editor **like a record**: read-only, with
+the same theme, vim motions, outline folding (`SPC s i` jumps to a heading),
+back/forward, recent records and URL. The printed page number shows in the
+margin at the start of each page, the header shows the page under the cursor,
+and the panel below lists the records citing the section. `SPC f b` finds a
+section, `SPC s r` searches the books' text and opens the hit at its page,
+`SPC l n` / `SPC l p` step through the sections, `SPC l s` searches the current
+book, `SPC l y` copies a citation of the page, `SPC l o` opens the PDF at that
+page in your viewer. Cite a page anywhere as `[[book:<id>#<page>]]`: the editor
+shows it as "§ Title p. 42", `gd` opens the section there and `K` previews the
+page.
 
-In the UI, the **Library** tab lists the books by kind, their contents and the
-glossary, and reads them: the PDF (`t` switches to the extracted or repaired
-text), `J/K` pages, `+/-` zoom, `o` contents, `/` search this book, `y` copy a
-citation. Cite a page anywhere as `[[book:<id>#<page>]]`: the editor shows it
-as "§ Title p. 42", `gd` opens the reader there and `K` previews the page.
-
-The tab runs the library tasks too, each a key away (listed at its bottom):
-`i` re-indexes what changed, `I` extracts every book again, and `e` enriches the
-book under the cursor (or every book, from a kind row): pick the stage (`r`
-repair, `t` contents, `s` summaries and glossary, `a` all), read the dry-run
-estimate, then `RET` runs it (`f` force, `b` budget). The log shows under the
-list; `x` stops a running task or hides the log.
+The **Library** tab lists the books by kind, then their sections (`RET` opens,
+`TAB` folds, `/` and `s` search, `y` cites, `o` opens the PDF). It runs the
+indexing, a key away (listed at its bottom): `i` re-indexes what changed, `I`
+extracts every book again (OCR included). A progress panel shows under the list while a build runs (also the one at
+start-up): the phase, books done, elapsed time, and for each book being read its
+step, with OCR page counts. `tametable library index` prints the same on stderr.
+The log shows too; `x` stops a running task (books already extracted are kept)
+or hides the log.
 
 ### Chatting with Claude about the campaign
 
@@ -170,7 +167,7 @@ list; `x` stops a running task or hides the log.
 record (with an optional first question); `SPC o C` continues the last chat.
 Claude is read-only there: its only tools are Read, Grep, Glob and Tametable's
 MCP server (`tametable mcp <vault>`: records with their links and backlinks, the
-scene graph, book search and pages, the glossary). It cites books and records
+scene graph, the books: their contents, search and pages). It cites books and records
 as links you can follow. Its persona is the vault's `.tametable/assistant.md`.
 
 To use the MCP server from any Claude Code session:
@@ -203,7 +200,8 @@ Vim in the editor (`jk` leaves insert mode, `:w` saves; edits also autosave).
 | `SPC w h/j/k/l` | move between the left pane, the editor and the panel under it |
 | `SPC [`, `SPC ]` | previous / next tab of the left pane (Records, Scenes, Graph, Map, Library) |
 | `SPC o t/s/g/m/r/e/b/l` | open records, scenes, graph, map, library, editor, backlinks, local graph |
-| `SPC s r`, `SPC s g`, `SPC f b` | search the books, the books' glossary, open a book |
+| `SPC s r`, `SPC f b` | search the books, find a book section |
+| `SPC l n/p/s/f/y/o` | next / previous section, search this book, its sections, copy a citation, open the PDF |
 | `SPC o c`, `SPC o C` | chat with Claude about this record, continue the last chat |
 | `SPC t t`, `SPC t b`, `SPC t l` | toggle the left pane, the backlinks panel, the local graph panel |
 | `SPC m a`, `SPC m g` | search an address (OpenStreetMap) / use the `address` field, and set the location |

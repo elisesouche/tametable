@@ -83,47 +83,13 @@ enum LibCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Per book: units, units the quality gate flagged, repairs, sections.
+    /// Per book: units, those still unreadable after OCR, art pages, OCR pages.
     Check {
         #[arg(default_value = ".")]
         target: PathBuf,
-        /// List the flagged locators.
+        /// List the unreadable locators.
         #[arg(long, short)]
         verbose: bool,
-    },
-    /// Run the LLM stages (`claude -p`, your login): repair flagged pages,
-    /// build tables of contents, summarize sections and gather a glossary.
-    /// Resumable; never overwrites a file you edited. Try --dry-run first.
-    Enrich {
-        #[arg(default_value = ".")]
-        target: PathBuf,
-        /// Only these books (repeatable); default: all.
-        #[arg(long = "book", short)]
-        books: Vec<String>,
-        /// Stage: transcribe flagged pages from their image.
-        #[arg(long)]
-        repair: bool,
-        /// Stage: tables of contents (PDF outline, else the LLM).
-        #[arg(long)]
-        toc: bool,
-        /// Stage: section summaries and the glossary.
-        #[arg(long)]
-        sections: bool,
-        /// Repair exactly these pages (e.g. 3,7-9), flagged or not; one book.
-        #[arg(long)]
-        pages: Option<String>,
-        /// Redo what was generated already (your edits are kept).
-        #[arg(long)]
-        force: bool,
-        /// Count the calls; call and write nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Stop starting calls once their reported cost reaches this.
-        #[arg(long)]
-        budget_usd: Option<f64>,
-        /// Parallel calls (default: [llm] jobs in settings.toml, else 4).
-        #[arg(long)]
-        jobs: Option<usize>,
     },
     /// Full-text search.
     Search {
@@ -134,9 +100,6 @@ enum LibCmd {
         book: Option<String>,
         #[arg(long)]
         kind: Option<String>,
-        /// unit, section or entity.
-        #[arg(long)]
-        doctype: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
@@ -212,70 +175,24 @@ fn library(cmd: LibCmd) -> anyhow::Result<()> {
         }
         LibCmd::Index { target, force } => {
             let mut lib = Library::open(&manifest_of(&target)?)?;
-            lib.build(force, &mut |l| println!("{l}"))?;
-            println!("index: {}", lib.cache.join("index").display());
-        }
-        LibCmd::Enrich {
-            target,
-            books,
-            repair,
-            toc,
-            sections,
-            pages,
-            force,
-            dry_run,
-            budget_usd,
-            jobs,
-        } => {
-            let mut llm = tametable_core::Settings::load()?.llm;
-            if let Some(j) = jobs {
-                llm.jobs = j;
-            }
-            let mut lib = Library::open(&manifest_of(&target)?)?;
-            anyhow::ensure!(
-                lib.indexed(),
-                "not indexed yet; run `tametable library index`"
-            );
-            let opts = tametable_library::enrich::Options {
-                books,
-                repair,
-                toc,
-                sections,
-                pages: pages
-                    .as_deref()
-                    .map(expand_pages)
-                    .transpose()?
-                    .unwrap_or_default(),
-                force,
-                dry_run,
-                budget_usd,
-                ..Default::default()
-            };
-            let r = lib.enrich(&llm, &opts, &mut |l| eprintln!("{l}"))?;
-            if dry_run {
-                println!(
-                    "{} call(s), ~{}k tokens of text in; nothing was called or written",
-                    r.calls,
-                    r.input_chars / 4000
-                );
-                return Ok(());
-            }
-            println!(
-                "{} done, {} failed, {} kept (edited by hand), {} written without the LLM; reported cost ${:.2}{}",
-                r.done,
-                r.failed,
-                r.kept,
-                r.written,
-                r.cost_usd,
-                if r.stopped_by_budget {
-                    " (budget reached)"
-                } else {
-                    ""
+            // progress goes to stderr, at most every few seconds
+            let last = std::sync::Mutex::new((std::time::Instant::now(), 0usize, ""));
+            let started = std::time::Instant::now();
+            let sink = |p: &tametable_library::Progress| {
+                let mut l = last.lock().unwrap();
+                let moved = (p.done, p.phase) != (l.1, l.2);
+                if moved || l.0.elapsed().as_secs() >= 5 {
+                    let t = started.elapsed().as_secs();
+                    eprintln!("[{}:{:02}] {}", t / 60, t % 60, p.line());
+                    *l = (std::time::Instant::now(), p.done, p.phase);
                 }
-            );
-            if r.done + r.written > 0 {
-                lib.build(false, &mut |l| println!("{l}"))?;
-            }
+            };
+            lib.build_with(
+                force,
+                &mut |l| println!("{l}"),
+                &tametable_library::Watch::new(&sink, None),
+            )?;
+            println!("index: {}", lib.cache.join("index").display());
         }
         LibCmd::Check { target, verbose } => {
             let lib = Library::open(&manifest_of(&target)?)?;
@@ -284,7 +201,7 @@ fn library(cmd: LibCmd) -> anyhow::Result<()> {
                 "not indexed yet; run `tametable library index`"
             );
             let stats = lib.stats();
-            let (mut units, mut flagged, mut unrepaired) = (0, 0, 0);
+            let (mut units, mut unreadable, mut ocr) = (0, 0, 0);
             let mut errors = 0;
             for b in &lib.manifest.books {
                 let Some(st) = stats.get(&b.id) else {
@@ -297,33 +214,24 @@ fn library(cmd: LibCmd) -> anyhow::Result<()> {
                     continue;
                 }
                 units += st.units;
-                flagged += st.flagged;
-                unrepaired += st.unrepaired;
+                unreadable += st.unreadable;
+                ocr += st.ocr;
                 println!(
-                    "{:<28} {:>4} units  {:>3} flagged  {:>3} to repair  {:>3} repaired  {:>3} sections  {:>4} entities",
-                    b.id,
-                    st.units,
-                    st.flagged,
-                    st.unrepaired,
-                    st.repaired,
-                    st.sections,
-                    st.entities
+                    "{:<28} {:>4} units  {:>3} unreadable  {:>3} art/title  {:>3} read by OCR",
+                    b.id, st.units, st.unreadable, st.sparse, st.ocr
                 );
-                if verbose && st.unrepaired > 0 {
+                if verbose && st.unreadable > 0 {
                     let us = lib.units(&b.id)?;
                     let locs: Vec<&str> = us
                         .iter()
-                        .filter(|u| {
-                            u.flag.is_some()
-                                && u.method == tametable_library::units::Method::Extracted
-                        })
+                        .filter(|u| u.flag.is_some_and(|f| f.needs_repair()))
                         .map(|u| u.loc.as_str())
                         .collect();
-                    println!("    to repair: {}", ranges(&locs));
+                    println!("    unreadable: {}", ranges(&locs));
                 }
             }
             println!(
-                "{} books, {units} units, {flagged} flagged, {unrepaired} to repair, {errors} error(s)",
+                "{} books, {units} units, {unreadable} unreadable, {ocr} read by OCR, {errors} error(s)",
                 lib.manifest.books.len()
             );
         }
@@ -332,24 +240,17 @@ fn library(cmd: LibCmd) -> anyhow::Result<()> {
             target,
             book,
             kind,
-            doctype,
             limit,
         } => {
             let lib = Library::open(&manifest_of(&target)?)?;
             let f = Filters {
                 book: book.as_deref(),
                 kind: kind.as_deref(),
-                doctype: doctype.as_deref(),
             };
             for h in lib.search(&query, &f, limit)? {
-                let title = if h.title.is_empty() {
-                    String::new()
-                } else {
-                    format!(" «{}»", h.title)
-                };
                 println!(
-                    "{:.1} [{}] {} {}{title}  {}\n    {}",
-                    h.score, h.doctype, h.book_title, h.label, h.citation, h.snippet
+                    "{:.1} {} {}  {}\n    {}",
+                    h.score, h.book_title, h.label, h.citation, h.snippet
                 );
             }
         }
@@ -451,20 +352,4 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Mcp { vault } => tametable_mcp::serve_stdio(&vault).await?,
     }
     Ok(())
-}
-
-/// `3,7-9` → `["3", "7", "8", "9"]`.
-fn expand_pages(spec: &str) -> anyhow::Result<Vec<String>> {
-    let mut out = Vec::new();
-    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        match part.split_once('-') {
-            Some((a, b)) => {
-                let (a, b): (u32, u32) = (a.trim().parse()?, b.trim().parse()?);
-                anyhow::ensure!(a <= b && b - a < 10_000, "bad page range {part}");
-                out.extend((a..=b).map(|n| n.to_string()));
-            }
-            None => out.push(part.to_string()),
-        }
-    }
-    Ok(out)
 }

@@ -137,8 +137,11 @@ fn book_tools() {
     assert!(pages[1]["text"].as_str().unwrap().contains("Page 42"));
 
     assert!(t.read_book("nope", "1", 1).is_err());
-    assert_eq!(
-        t.lookup_entity("Agartha").unwrap()["found"],
-        serde_json::json!([])
-    );
+
+    // no TOC in this book: plain chunks of pages, each with a citation
+    let toc = t.book_toc("quintessence").unwrap();
+    assert_eq!(toc["toc"], serde_json::json!([]));
+    assert_eq!(toc["sections"].as_array().unwrap().len(), 3);
+    assert_eq!(toc["sections"][0]["first"], "1");
+    assert_eq!(toc["sections"][0]["citation"], "[[book:quintessence#1]]");
 }

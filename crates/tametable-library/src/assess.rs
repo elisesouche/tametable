@@ -1,6 +1,6 @@
 //! The quality gate: flag units whose extracted text is missing or
-//! garbled, so the LLM repair stage transcribes them from the image.
-//! Deterministic and cheap; it only decides what is worth an LLM call.
+//! garbled, so OCR reads them from their image instead.
+//! Deterministic and cheap.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +14,13 @@ pub enum Flag {
     /// Many one- and two-letter fragments (letter-spaced or broken words).
     Fragmented,
     /// Little or no text on a page of a book that otherwise has text: an
-    /// illustration or a chapter title, most likely. Not worth an LLM call
-    /// unless asked for (see [`reclassify`]).
+    /// illustration or a chapter title, most likely. Nothing to read
+    /// (see [`reclassify`]).
     Sparse,
 }
 
 impl Flag {
-    /// Whether the repair stage takes the unit by default.
+    /// Whether OCR takes the unit.
     pub fn needs_repair(self) -> bool {
         self != Flag::Sparse
     }

@@ -21,6 +21,7 @@
             cargo rustc rustfmt clippy rust-analyzer
             nodejs_22 pnpm
             pandoc poppler-utils
+            (tesseract.override { enableLanguages = [ "fra" "eng" ]; })
             just pkg-config wrapGAppsHook3 xdg-utils
           ] ++ desktopLibs;
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";

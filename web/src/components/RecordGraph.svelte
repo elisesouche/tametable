@@ -205,7 +205,7 @@
   onfocus={() => (store.focused = local ? 'local' : 'graph')} role="application" aria-label={local ? 'Local graph' : 'Record graph'}></div>
 {#if local}
   <div class="overlay">depth {depth} <kbd>+</kbd><kbd>-</kbd></div>
-  {#if !store.current}<p class="empty">No record open.</p>{/if}
+  {#if !store.current}<p class="empty">No record open.</p>{:else if store.bookDoc}<p class="empty">A book section has no links to graph. Records that cite it are listed under Backlinks.</p>{/if}
 {:else}
   <div class="overlay legend">
     {#each kinds as k}<span><i style:background={color(k)}></i>{store.kindLabel(k)}</span>{/each}

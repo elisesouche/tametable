@@ -254,7 +254,7 @@ fn command_line(terminal: &[String], command: &[String], cwd: &Path, title: &str
 }
 
 /// `name` if it is a path to a file, else its first match on PATH.
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         let p = PathBuf::from(name);
         return p.is_file().then_some(p);
@@ -265,7 +265,7 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 /// Start detached (own process group, no stdio), and reap it when it exits.
-fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<()> {
+pub(crate) fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])

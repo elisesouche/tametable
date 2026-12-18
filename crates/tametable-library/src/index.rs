@@ -1,5 +1,5 @@
-//! The full-text index (tantivy): one document per unit, section summary
-//! and glossary entity, all analyzed for French (accents folded, stemmed).
+//! The full-text index (tantivy): one document per unit (page or section
+//! of a text source), analyzed for French (accents folded, stemmed).
 
 use anyhow::Context;
 use serde::Serialize;
@@ -134,7 +134,6 @@ pub fn delete_book(w: &IndexWriter, f: &Fields, book: &str) {
 pub struct Filters<'a> {
     pub book: Option<&'a str>,
     pub kind: Option<&'a str>,
-    pub doctype: Option<&'a str>,
 }
 
 /// A raw hit, before the library adds titles and citations.
@@ -164,11 +163,7 @@ pub fn search(idx: &Idx, q: &str, filters: &Filters, limit: usize) -> anyhow::Re
         }
         let (text_q, _errors) = p.parse_query_lenient(q);
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, text_q)];
-        for (field, val) in [
-            (f.book, filters.book),
-            (f.kind, filters.kind),
-            (f.doctype, filters.doctype),
-        ] {
+        for (field, val) in [(f.book, filters.book), (f.kind, filters.kind)] {
             if let Some(v) = val.filter(|v| !v.is_empty()) {
                 clauses.push((
                     Occur::Must,

@@ -3,15 +3,14 @@
 //! The library is opened lazily and reopened when the vault's config points
 //! elsewhere or the manifest changes. On start and on vault switch, a
 //! background build re-indexes the books that changed (fast when nothing
-//! did). Search and reading never need pdftotext nor the LLM.
+//! did). Search and reading never need pdftotext nor OCR.
 
 use super::{ApiError, ApiResult, AppState, reply};
 use crate::chat::same_machine;
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -21,10 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use tametable_core::Issue;
 use tametable_core::Settings;
-use tametable_library::enrich::Options;
-use tametable_library::{Format, Library, index::Filters};
-use tower::ServiceExt;
-use tower_http::services::ServeFile;
+use tametable_library::doc::DocSection;
+use tametable_library::{Library, Progress, Watch, index::Filters};
 
 #[derive(Default)]
 pub struct LibrarySlot {
@@ -33,7 +30,10 @@ pub struct LibrarySlot {
     lib: Option<Arc<Library>>,
     error: Option<String>,
     building: bool,
-    /// The last task started from the UI (index, enrich), running or done.
+    /// When the running build started, and what it is doing.
+    started: Option<std::time::Instant>,
+    progress: Option<Progress>,
+    /// The last task started from the UI (re-index), running or done.
     job: Option<Job>,
 }
 
@@ -104,14 +104,23 @@ pub fn spawn_build(s: AppState) {
                 return;
             }
             slot.building = true;
+            slot.started = Some(std::time::Instant::now());
         }
+        let slot = s.library.clone();
         let res = tokio::task::spawn_blocking(move || {
             let mut lib = Library::open(&file)?;
-            lib.build(false, &mut |l| tracing::info!("library: {l}"))
+            let sink = progress_sink(slot);
+            lib.build_with(
+                false,
+                &mut |l| tracing::info!("library: {l}"),
+                &Watch::new(&sink, None),
+            )
         })
         .await;
         let mut slot = s.library.lock().unwrap();
         slot.building = false;
+        slot.started = None;
+        slot.progress = None;
         slot.key = None;
         match res {
             Ok(Ok(())) => {}
@@ -205,38 +214,20 @@ pub(crate) async fn overview(State(s): State<AppState>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct BookQuery {
-    book: String,
-}
-
-/// `GET /api/library/toc?book=`: the table of contents and section summaries.
-pub(crate) async fn toc(State(s): State<AppState>, Query(q): Query<BookQuery>) -> ApiResult {
-    let l = need(&s).await?;
-    let out = blocking(move || {
-        l.book(&q.book)?;
-        Ok(json!({ "toc": l.toc(&q.book), "sections": l.sections(&q.book) }))
-    })
-    .await?;
-    reply(out)
-}
-
-#[derive(Deserialize)]
 pub(crate) struct SearchQuery {
     q: String,
     book: Option<String>,
     kind: Option<String>,
-    doctype: Option<String>,
     limit: Option<usize>,
 }
 
-/// `GET /api/library/search?q=&book=&kind=&doctype=&limit=`.
+/// `GET /api/library/search?q=&book=&kind=&limit=`.
 pub(crate) async fn search(State(s): State<AppState>, Query(q): Query<SearchQuery>) -> ApiResult {
     let l = need(&s).await?;
     let hits = blocking(move || {
         let f = Filters {
             book: q.book.as_deref(),
             kind: q.kind.as_deref(),
-            doctype: q.doctype.as_deref(),
         };
         l.search(&q.q, &f, q.limit.unwrap_or(30).min(200))
     })
@@ -245,90 +236,174 @@ pub(crate) async fn search(State(s): State<AppState>, Query(q): Query<SearchQuer
 }
 
 #[derive(Deserialize)]
-pub(crate) struct UnitsQuery {
-    book: String,
-    /// First locator; the book's start when absent.
-    loc: Option<String>,
-    count: Option<usize>,
+pub(crate) struct DocsQuery {
+    /// One book; every book when absent.
+    book: Option<String>,
 }
 
-/// `GET /api/library/units?book=&loc=&count=`: unit texts (repairs applied).
-pub(crate) async fn units(State(s): State<AppState>, Query(q): Query<UnitsQuery>) -> ApiResult {
+/// A section, with the book it belongs to.
+#[derive(serde::Serialize)]
+struct SectionOf<'a> {
+    book: &'a str,
+    #[serde(flatten)]
+    section: &'a DocSection,
+}
+
+/// `GET /api/library/docs?book=`: the sections of a book (or of all books),
+/// in reading order. A section opens in the editor as `book:<book>/<slug>`.
+pub(crate) async fn docs(State(s): State<AppState>, Query(q): Query<DocsQuery>) -> ApiResult {
     let l = need(&s).await?;
     let out = blocking(move || {
-        let count = q.count.unwrap_or(1).clamp(1, 5000);
-        match &q.loc {
-            Some(loc) => l.read(&q.book, loc, count),
-            None => Ok(l.units(&q.book)?.into_iter().take(count).collect()),
+        let ids: Vec<String> = match &q.book {
+            Some(b) => vec![l.book(b)?.id.clone()],
+            None => l.manifest.books.iter().map(|b| b.id.clone()).collect(),
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            // a book that was never extracted has no sections yet
+            let Ok(sections) = l.docs(&id) else { continue };
+            for section in &sections {
+                out.push(serde_json::to_value(SectionOf { book: &id, section })?);
+            }
         }
+        Ok(out)
     })
     .await?;
     reply(out)
 }
 
 #[derive(Deserialize)]
-pub(crate) struct NameQuery {
-    name: Option<String>,
+pub(crate) struct DocQuery {
+    book: String,
+    /// A section slug; else the section holding `loc`; else the first.
+    section: Option<String>,
+    loc: Option<String>,
 }
 
-/// `GET /api/library/entity?name=`: glossary entries; all of them without a
-/// name.
-pub(crate) async fn entity(State(s): State<AppState>, Query(q): Query<NameQuery>) -> ApiResult {
+/// `GET /api/library/doc?book=&section=|loc=`: one section composed as a
+/// Markdown text, with where each page starts.
+pub(crate) async fn doc(State(s): State<AppState>, Query(q): Query<DocQuery>) -> ApiResult {
     let l = need(&s).await?;
-    let out = blocking(move || {
-        Ok(
-            match q.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(n) => l.entity(n),
-                None => l.glossary(),
-            },
-        )
-    })
-    .await?;
+    let out = blocking(move || l.doc(&q.book, q.section.as_deref(), q.loc.as_deref())).await?;
     reply(out)
 }
 
-/// `GET /books/{id}`: the book's PDF, with Range support (pdf.js streams
-/// it). `GET /books/{id}/{loc}` gives a page scan of an image book. Only
-/// files the manifest lists are served.
-pub(crate) async fn file(
-    State(s): State<AppState>,
-    Path(path): Path<String>,
-    req: axum::extract::Request,
-) -> Response {
-    let Ok(l) = need(&s).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let (id, loc) = match path.split_once('/') {
-        Some((id, loc)) => (id, Some(loc)),
-        None => (path.as_str(), None),
-    };
-    let Some(b) = l.manifest.book(id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let format = b.format(l.manifest.root());
-    let file = match (format, loc) {
-        (Format::Pdf, None) => l.manifest.source(b),
-        (Format::Images, Some(loc)) => {
-            let tmp = std::env::temp_dir();
-            match tametable_library::units::render(&l.manifest, b, loc, &tmp) {
-                Ok(Some(p)) => p,
-                _ => return StatusCode::NOT_FOUND.into_response(),
+#[derive(Deserialize)]
+pub(crate) struct CitedQuery {
+    book: String,
+    section: String,
+}
+
+/// `GET /api/library/citations?book=&section=`: the records that cite a
+/// page of this section (`[[book:id#loc]]`).
+pub(crate) async fn citations(State(s): State<AppState>, Query(q): Query<CitedQuery>) -> ApiResult {
+    let l = need(&s).await?;
+    let locs = blocking(move || l.section_locs(&q.book, &q.section).map(|v| (q.book, v))).await?;
+    let (book, locs) = locs;
+    let v = s.vault.read().await;
+    let mut out = Vec::new();
+    for r in v.records.values() {
+        for (b, loc) in r.book_links() {
+            if b == book && loc.is_some_and(|loc| locs.iter().any(|l| l == loc)) {
+                out.push(json!({
+                    "id": r.id, "title": r.title, "kind": r.kind, "loc": loc,
+                }));
             }
         }
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    match ServeFile::new(file).oneshot(req).await {
-        Ok(r) => r.into_response(),
-        Err(e) => match e {},
     }
+    out.sort_by(|a, b| a["title"].as_str().cmp(&b["title"].as_str()));
+    reply(out)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OpenReq {
+    book: String,
+    /// A PDF page number; the first page when absent or not a number.
+    loc: Option<String>,
+}
+
+/// `POST /api/library/open {book, loc?}`: show the book's PDF in the
+/// system's viewer, at the page. It starts a program, so it carries the
+/// chat's guard.
+pub(crate) async fn open_external(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(q): Json<OpenReq>,
+) -> ApiResult {
+    same_machine(&headers)?;
+    let l = need(&s).await?;
+    let file = l
+        .pdf_path(&q.book)
+        .map_err(ApiError::bad_request)?
+        .ok_or_else(|| ApiError::bad_request("this book is not a PDF"))?;
+    if !file.is_file() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("{} is missing", file.display()),
+        ));
+    }
+    let page: u32 = q
+        .loc
+        .as_deref()
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    let configured = Settings::load()
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+        .library
+        .viewer;
+    let template = configured.or_else(default_viewer).ok_or_else(|| {
+        ApiError::bad_request("no PDF viewer found: set [library] viewer in settings.toml")
+    })?;
+    let argv = viewer_command(&template, &file, page);
+    let cwd = file
+        .parent()
+        .unwrap_or(std::path::Path::new("/"))
+        .to_path_buf();
+    crate::chat::spawn(&argv, &cwd).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{}: {e}", argv[0]),
+        )
+    })?;
+    reply(json!({ "ok": true, "viewer": argv[0], "page": page }))
+}
+
+/// The first PDF viewer found, with the way to ask it for a page.
+fn default_viewer() -> Option<Vec<String>> {
+    const VIEWERS: &[&[&str]] = &[
+        &["zathura", "--page={page}", "{file}"],
+        &["evince", "--page-index={page}", "{file}"],
+        &["okular", "--page", "{page}", "{file}"],
+        &["xdg-open", "{file}"],
+    ];
+    VIEWERS
+        .iter()
+        .find(|v| crate::chat::which(v[0]).is_some())
+        .map(|v| v.iter().map(|a| a.to_string()).collect())
+}
+
+/// The viewer's argv: `{file}` and `{page}` replaced. A template without
+/// `{file}` gets the file as its last argument.
+fn viewer_command(template: &[String], file: &std::path::Path, page: u32) -> Vec<String> {
+    let mut argv: Vec<String> = template
+        .iter()
+        .map(|a| {
+            a.replace("{file}", &file.to_string_lossy())
+                .replace("{page}", &page.to_string())
+        })
+        .collect();
+    if !template.iter().any(|a| a.contains("{file}")) {
+        argv.push(file.to_string_lossy().into_owned());
+    }
+    argv
 }
 
 // ------------------------------------------------------------ jobs
 //
-// Long tasks started from the Library tab: re-index, and the LLM stages
-// (`library enrich`). One at a time (the start-up build counts); the UI
-// polls `GET /api/library/job` for the log. They start programs (pdftotext,
-// claude), so their POSTs carry the same guard as the chat.
+// The re-index, started from the Library tab. One at a time (the start-up
+// build counts); the UI polls `GET /api/library/job` for the log. It starts
+// programs (pdftotext, OCR), so its POST carries the same guard as the chat.
 
 /// A task started from the UI.
 #[derive(Clone, serde::Serialize)]
@@ -360,6 +435,8 @@ fn start_job(s: &AppState, kind: &'static str, scope: String) -> Result<Arc<Atom
     }
     let cancel = Arc::new(AtomicBool::new(false));
     slot.building = true;
+    slot.started = Some(std::time::Instant::now());
+    slot.progress = None;
     slot.job = Some(Job {
         kind,
         scope,
@@ -385,10 +462,17 @@ fn job_log(slot: Slot) -> impl FnMut(&str) + Send {
     }
 }
 
+/// A progress sink writing into the slot, for `GET /api/library/job`.
+fn progress_sink(slot: Slot) -> impl Fn(&Progress) + Sync {
+    move |p: &Progress| slot.lock().unwrap().progress = Some(p.clone())
+}
+
 /// Mark the job done; the next request reopens the library.
 fn finish_job(slot: &Slot, res: Result<anyhow::Result<String>, tokio::task::JoinError>) {
     let mut slot = slot.lock().unwrap();
     slot.building = false;
+    slot.started = None;
+    slot.progress = None;
     slot.key = None;
     if let Some(j) = slot.job.as_mut() {
         j.running = false;
@@ -402,9 +486,17 @@ fn finish_job(slot: &Slot, res: Result<anyhow::Result<String>, tokio::task::Join
     }
 }
 
-/// `GET /api/library/job`: the last task, `null` if none.
+/// `GET /api/library/job`: the last task, `null` if none, and what the
+/// running build (this task or the one at start-up) is doing, with the
+/// seconds since it started.
 pub(crate) async fn job(State(s): State<AppState>) -> ApiResult {
-    reply(json!({ "job": s.library.lock().unwrap().job.clone() }))
+    let slot = s.library.lock().unwrap();
+    reply(json!({
+        "job": slot.job.clone(),
+        "building": slot.building,
+        "progress": slot.progress,
+        "elapsed": slot.started.map(|t| t.elapsed().as_secs()),
+    }))
 }
 
 /// `POST /api/library/job/cancel`: running calls finish, no new one starts.
@@ -437,19 +529,21 @@ pub(crate) async fn start_index(
 ) -> ApiResult {
     same_machine(&headers)?;
     let file = need(&s).await?.manifest.file.clone();
-    start_job(&s, "index", "all books".into())?;
+    let cancel = start_job(&s, "index", "all books".into())?;
     let slot = s.library.clone();
     tokio::spawn(async move {
         let mut log = job_log(slot.clone());
+        let progress_slot = slot.clone();
         let res = tokio::task::spawn_blocking(move || {
             let mut lib = Library::open(&file)?;
-            lib.build(q.force, &mut log)?;
+            let sink = progress_sink(progress_slot);
+            lib.build_with(q.force, &mut log, &Watch::new(&sink, Some(&cancel)))?;
             let stats = lib.stats();
             let units: usize = stats.values().map(|s| s.units).sum();
-            let unrepaired: usize = stats.values().map(|s| s.unrepaired).sum();
+            let unreadable: usize = stats.values().map(|s| s.unreadable).sum();
             let errors = stats.values().filter(|s| s.error.is_some()).count();
             Ok(format!(
-                "{} books, {units} pages, {unrepaired} to repair{}",
+                "{} books, {units} pages, {unreadable} unreadable{}",
                 stats.len(),
                 if errors > 0 {
                     format!(", {errors} with errors")
@@ -464,93 +558,21 @@ pub(crate) async fn start_index(
     reply(json!({ "ok": true }))
 }
 
-#[derive(Deserialize)]
-pub(crate) struct EnrichReq {
-    /// One book; all of them when absent.
-    book: Option<String>,
-    /// `repair`, `toc` or `sections`; all three when absent.
-    stage: Option<String>,
-    #[serde(default)]
-    dry_run: bool,
-    #[serde(default)]
-    force: bool,
-    budget_usd: Option<f64>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// `POST /api/library/enrich`: a dry run answers at once
-/// (`{report, log}`); a real run starts a job.
-pub(crate) async fn start_enrich(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Json(q): Json<EnrichReq>,
-) -> ApiResult {
-    same_machine(&headers)?;
-    let l = need(&s).await?;
-    let llm = Settings::load()
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
-        .llm;
-    let mut o = Options {
-        books: q.book.iter().cloned().collect(),
-        force: q.force,
-        dry_run: q.dry_run,
-        budget_usd: q.budget_usd,
-        ..Options::default()
-    };
-    match q.stage.as_deref() {
-        None | Some("all") => {}
-        Some("repair") => o.repair = true,
-        Some("toc") => o.toc = true,
-        Some("sections") => o.sections = true,
-        Some(x) => return Err(ApiError::bad_request(format!("unknown stage {x}"))),
+    #[test]
+    fn viewer_templates() {
+        let f = std::path::Path::new("/b/x.pdf");
+        let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            viewer_command(&t(&["zathura", "--page={page}", "{file}"]), f, 42),
+            ["zathura", "--page=42", "/b/x.pdf"]
+        );
+        assert_eq!(
+            viewer_command(&t(&["okular", "--page", "{page}"]), f, 3),
+            ["okular", "--page", "3", "/b/x.pdf"]
+        );
     }
-    if q.dry_run {
-        let (report, log) = blocking(move || {
-            let mut lines = Vec::new();
-            // the per-call lines are too many to show
-            let r = l.enrich(&llm, &o, &mut |x: &str| {
-                if !x.starts_with("  ") {
-                    lines.push(x.to_string());
-                }
-            })?;
-            Ok((r, lines))
-        })
-        .await?;
-        return reply(json!({ "report": report, "log": log }));
-    }
-    let file = l.manifest.file.clone();
-    drop(l);
-    o.cancel = start_job(
-        &s,
-        "enrich",
-        q.book.clone().unwrap_or_else(|| "all books".into()),
-    )?;
-    let slot = s.library.clone();
-    tokio::spawn(async move {
-        let mut log = job_log(slot.clone());
-        let res = tokio::task::spawn_blocking(move || {
-            let mut lib = Library::open(&file)?;
-            let r = lib.enrich(&llm, &o, &mut log)?;
-            if r.done + r.written > 0 {
-                lib.build(false, &mut log)?;
-            }
-            Ok(format!(
-                "{} done, {} failed, {} kept (edited by hand), {} written without the LLM; reported cost ${:.2}{}",
-                r.done,
-                r.failed,
-                r.kept,
-                r.written,
-                r.cost_usd,
-                if r.cancelled {
-                    " (stopped)"
-                } else if r.stopped_by_budget {
-                    " (budget reached)"
-                } else {
-                    ""
-                }
-            ))
-        })
-        .await;
-        finish_job(&slot, res);
-    });
-    reply(json!({ "ok": true }))
 }

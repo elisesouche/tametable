@@ -9,11 +9,14 @@
 //! terminal = ["kitty", "--directory", "{cwd}", "--title", "{title}", "--"]
 //! command = "claude"
 //!
-//! [llm]          # `tametable library enrich`
-//! command = "claude"
-//! repair_model = "sonnet"
-//! enrich_model = "haiku"
-//! jobs = 4
+//! [library]
+//! # The program that reads the pages the PDF text layer got wrong; `{image}` is
+//! # the page image, the text goes to stdout. Default: tesseract when found.
+//! # An empty list turns OCR off.
+//! ocr = ["tesseract", "{image}", "-", "-l", "fra+eng"]
+//! # The external PDF viewer (`SPC l o`): `{file}` and `{page}` are replaced.
+//! # Default: the first of zathura, evince, okular found, else xdg-open.
+//! viewer = ["zathura", "--page={page}", "{file}"]
 //! ```
 
 use serde::Deserialize;
@@ -23,7 +26,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Settings {
     pub chat: Chat,
-    pub llm: Llm,
+    pub library: LibrarySettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -33,24 +36,11 @@ pub struct Chat {
     pub command: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct Llm {
-    pub command: String,
-    pub repair_model: String,
-    pub enrich_model: String,
-    pub jobs: usize,
-}
-
-impl Default for Llm {
-    fn default() -> Self {
-        Llm {
-            command: "claude".into(),
-            repair_model: "sonnet".into(),
-            enrich_model: "haiku".into(),
-            jobs: 4,
-        }
-    }
+pub struct LibrarySettings {
+    pub ocr: Option<Vec<String>>,
+    pub viewer: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -79,11 +69,14 @@ mod tests {
 
     #[test]
     fn partial_settings_keep_defaults() {
-        let s: Settings =
-            toml::from_str("[chat]\nterminal = [\"foot\"]\n[llm]\njobs = 2\n").unwrap();
+        // an old `[llm]` table is ignored, not an error
+        let s: Settings = toml::from_str(
+            "[chat]\nterminal = [\"foot\"]\n[llm]\njobs = 2\n[library]\nviewer = [\"evince\", \"{file}\"]\n",
+        )
+        .unwrap();
         assert_eq!(s.chat.terminal.unwrap(), ["foot"]);
-        assert_eq!(s.llm.jobs, 2);
-        assert_eq!(s.llm.repair_model, "sonnet");
+        assert_eq!(s.library.viewer.unwrap(), ["evince", "{file}"]);
+        assert!(s.library.ocr.is_none());
         let s: Settings = toml::from_str("").unwrap();
         assert!(s.chat.command.is_none());
     }

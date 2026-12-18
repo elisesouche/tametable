@@ -2,12 +2,16 @@
   import { api, fileUrl } from '../lib/api';
   import { isImage, plainText } from '../lib/links';
   import { store } from '../lib/store.svelte';
-  import type { Mention, Summary } from '../lib/types';
+  import type { BookCite, Mention, Summary } from '../lib/types';
 
   let el: HTMLDivElement;
   let backlinks = $state<Summary[]>([]);
   let mentions = $state<Mention[]>([]);
   const rec = $derived(store.currentRecord);
+  const bookDoc = $derived(store.bookDoc);
+  let cites = $state<BookCite[]>([]);
+  /** The sections of the open book, to move around in it. */
+  const siblings = $derived(bookDoc ? store.bookDocs.filter((s) => s.book === bookDoc.book) : []);
   // the id alone: autosaves replace `rec` but change neither list
   const id = $derived(rec?.id);
   const issues = $derived(
@@ -42,13 +46,35 @@
     }
   }
 
+  // the records citing a page of the open section
+  $effect(() => {
+    const d = bookDoc;
+    const _ = store.records;
+    if (!d) return void (cites = []);
+    const same = () => store.bookDoc?.book === d.book && store.bookDoc.section.slug === d.section.slug;
+    api.bookCitations(d.book, d.section.slug).then((c) => same() && (cites = c)).catch(() => (cites = []));
+  });
+
   $effect(() => {
     store.focusers.backlinks = () => el?.focus();
   });
 </script>
 
 <div class="info" tabindex="-1" bind:this={el} onfocus={() => (store.focused = 'backlinks')}>
-  {#if rec}
+  {#if bookDoc}
+    <section>
+      <h3>Cited in <small>{cites.length}</small></h3>
+      {#each cites as c}
+        <button onclick={() => store.open(c.id)}>{c.title} <small>{store.kindLabel(c.kind)}</small></button>
+      {:else}<p class="empty">No record cites this section</p>{/each}
+    </section>
+    <section class="wide">
+      <h3>Sections of the book <small>{siblings.length}</small></h3>
+      {#each siblings as s (s.slug)}
+        <button class:here={s.slug === bookDoc.section.slug} style:padding-left="{s.path.length * .75}rem" onclick={() => store.openSection(s.book, s.slug)}>{s.title}</button>
+      {/each}
+    </section>
+  {:else if rec}
     <section>
       <h3>Backlinks <small>{backlinks.length}</small></h3>
       {#each backlinks as b}
@@ -118,6 +144,7 @@
   button small { color: var(--muted); }
   .h { color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .empty { color: var(--muted); margin: 0; }
+  button.here { color: var(--fg); font-weight: 600; }
   .thumbs { display: flex; flex-wrap: wrap; gap: .4rem; }
   .thumbs img { height: 64px; border-radius: 3px; border: 1px solid var(--border); }
   .thumbs span { display: inline-block; padding: .2rem .4rem; border: 1px solid var(--border); border-radius: 3px; color: var(--link); }

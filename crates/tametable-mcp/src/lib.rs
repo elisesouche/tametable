@@ -3,7 +3,7 @@
 //!
 //! The agent reads records with its own file tools; these tools give it
 //! what files alone don't: resolved links, backlinks, the scene graph, and
-//! the books (full-text search with page citations, pages, glossary).
+//! the books (full-text search with page citations, pages, tables of contents).
 //!
 //! Every call reloads the vault (cheap at this scale), so the GM's edits
 //! show up live. The tool logic lives in [`Tools`], plain functions
@@ -187,7 +187,7 @@ impl Tools {
                 .map(|b| json!({
                     "id": b.id, "title": b.title, "kind": b.kind,
                     "pages": b.stat.as_ref().map(|s| s.units),
-                    "sections": b.stat.as_ref().map(|s| s.sections),
+                    "unreadable_pages": b.stat.as_ref().map(|s| s.unreadable),
                 }))
                 .collect::<Vec<_>>()
         ))
@@ -197,12 +197,12 @@ impl Tools {
         let v = self.vault()?;
         let l = self.library(&v)?;
         l.book(book).map_err(|e| e.to_string())?;
-        let sections = l.sections(book);
+        let sections = l.docs(book).map_err(|e| format!("{e:#}"))?;
         Ok(json!({
             "toc": l.toc(book),
             "sections": sections.iter().map(|s| json!({
-                "title": s.title, "start": s.start, "end": s.end, "summary": s.summary,
-                "citation": tametable_library::citation(book, &s.start),
+                "title": s.title, "path": s.path, "first": s.first_loc, "last": s.last_loc,
+                "citation": tametable_library::citation(book, &s.first_loc),
             })).collect::<Vec<_>>(),
         }))
     }
@@ -213,7 +213,6 @@ impl Tools {
         let f = Filters {
             book: q.book.as_deref(),
             kind: q.kind.as_deref(),
-            doctype: q.doctype.as_deref(),
         };
         let hits = l
             .search(&q.query, &f, q.limit.unwrap_or(10).clamp(1, 40))
@@ -221,14 +220,10 @@ impl Tools {
         Ok(json!(
             hits.iter()
                 .map(|h| {
-                    let mut o = json!({
-                        "type": h.doctype, "book": h.book, "book_title": h.book_title,
+                    json!({
+                        "book": h.book, "book_title": h.book_title,
                         "loc": h.loc, "page": h.label, "snippet": h.snippet, "citation": h.citation,
-                    });
-                    if !h.title.is_empty() {
-                        o["title"] = json!(h.title);
-                    }
-                    o
+                    })
                 })
                 .collect::<Vec<_>>()
         ))
@@ -253,16 +248,6 @@ impl Tools {
                 }))
                 .collect::<Vec<_>>()
         ))
-    }
-
-    pub fn lookup_entity(&self, name: &str) -> Result<Value, String> {
-        let v = self.vault()?;
-        let l = self.library(&v)?;
-        let hits = l.entity(name);
-        if hits.is_empty() {
-            return Ok(json!({ "found": [], "hint": "no glossary entry; try search_books" }));
-        }
-        Ok(json!({ "found": hits }))
     }
 }
 
@@ -296,8 +281,6 @@ pub struct SearchBooks {
     pub book: Option<String>,
     /// Only books of this kind: rules, lore, scenario or aid.
     pub kind: Option<String>,
-    /// Only `unit` (book pages), `section` (section summaries) or `entity` (glossary).
-    pub doctype: Option<String>,
     /// At most this many hits (default 10, max 40).
     pub limit: Option<usize>,
 }
@@ -310,12 +293,6 @@ pub struct ReadBook {
     pub loc: String,
     /// How many consecutive pages (default 1, max 5).
     pub count: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct EntityName {
-    /// A name from the books' glossary (character, place, faction, concept…).
-    pub name: String,
 }
 
 pub struct Server {
@@ -392,7 +369,9 @@ impl Server {
         run(&self.tools, |t| t.list_books()).await
     }
 
-    #[tool(description = "A book's table of contents and section summaries, when they were built.")]
+    #[tool(
+        description = "A book's table of contents, and its sections (title, chapter path, first and last page, citation)."
+    )]
     async fn book_toc(&self, Parameters(p): Parameters<BookId>) -> Result<String, String> {
         run(&self.tools, move |t| t.book_toc(&p.book)).await
     }
@@ -412,13 +391,6 @@ impl Server {
             t.read_book(&p.book, &p.loc, p.count.unwrap_or(1))
         })
         .await
-    }
-
-    #[tool(
-        description = "Glossary entries of the books for a name or alias: type, short note and pages."
-    )]
-    async fn lookup_entity(&self, Parameters(p): Parameters<EntityName>) -> Result<String, String> {
-        run(&self.tools, move |t| t.lookup_entity(&p.name)).await
     }
 }
 

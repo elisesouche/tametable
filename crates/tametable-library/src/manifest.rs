@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     /// A PDF; one unit per page (`pdftotext`). Scanned pages come out empty
-    /// and are left to the LLM repair stage.
+    /// and are read by OCR.
     Pdf,
     /// A folder of page scans (or one image); one unit per image, no text
-    /// until repaired.
+    /// until OCR reads them.
     Images,
     /// Markdown or plain text: pages if it holds form feeds, else sections
     /// split on headings.

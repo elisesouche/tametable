@@ -14,6 +14,7 @@ import { Prec, RangeSetBuilder, StateEffect, type Extension } from '@codemirror/
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { api } from '../api';
 import { orderless } from '../orderless';
+import { store } from '../store.svelte';
 import { BOOK_PREFIX, bookTarget, linkLabel, locLabel, parseLinks, resolve, type ParsedLink } from '../links';
 import type { Book, Summary } from '../types';
 
@@ -147,12 +148,13 @@ async function bookLocs(opts: WikilinkOptions, ctx: CompletionContext): Promise<
   // A typed number is the printed page; the citation holds the PDF page.
   if (isPage && book.pdf) add(String(Number(q) + book.page_offset), 'p. ' + q, 'page');
   try {
-    const { toc } = await api.toc(book.id);
-    const ranked = q ? orderless(q, toc.map((e) => ({ label: e.title, e })), 30).map((x) => x.item.e) : toc.slice(0, 30);
-    for (const e of ranked) add(e.start, e.title, locLabel(e.start, book.page_offset));
+    // the book's sections: each one starts at a page (or an anchor) a citation can name
+    const sections = store.bookDocs.filter((s) => s.book === book.id);
+    const ranked = q ? orderless(q, sections.map((s) => ({ label: s.title, s })), 30).map((x) => x.item.s) : sections.slice(0, 30);
+    for (const s of ranked) add(s.first_loc, s.title, locLabel(s.first_loc, book.page_offset));
     if (q.length >= 3 && !isPage) {
       for (const h of await api.searchBooks(q, { book: book.id, limit: 12 })) {
-        if (h.loc) add(h.loc, h.title || h.label, h.label);
+        if (h.loc) add(h.loc, h.label, h.snippet.slice(0, 60));
       }
     }
   } catch {

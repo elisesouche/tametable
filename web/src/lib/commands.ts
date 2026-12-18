@@ -2,7 +2,7 @@
 import { api, ApiError } from './api';
 import { markRanges, nextTarget, resolve, streetViewUrl } from './links';
 import * as outline from './cm/outline';
-import { findBook, glossary, searchLibrary } from './library';
+import { bookPosition, copyCitation, findSection, openExternal, searchLibrary, stepSection } from './library';
 import { isSide, isTab, setHashId, SIDES, store, type Panel, type PaletteItem } from './store.svelte';
 import type { Summary } from './types';
 
@@ -35,10 +35,22 @@ export function findRecord(kind?: string) {
 export function recentRecords() {
   const items = store.recent
     .filter((id) => id !== store.current)
-    .map((id) => store.byId.get(id))
-    .filter((r): r is Summary => !!r)
-    .map(recordItem);
+    .map((id): PaletteItem | null => {
+      const r = store.byId.get(id);
+      if (r) return recordItem(r);
+      // a section of a book opened lately
+      const d = store.bookSections.has(id) ? store.describe(id) : null;
+      return d ? { label: d.title, hint: d.hint, search: id, run: () => store.open(id) } : null;
+    })
+    .filter((i): i is PaletteItem => !!i);
   store.pick('Recent records', items);
+}
+
+/** The id of the open record; says so (and gives null) when a book section is open instead. */
+function recordId(): string | null {
+  if (store.current && store.byId.has(store.current)) return store.current;
+  store.notify('This is a book section, not a record');
+  return null;
 }
 
 async function guard(f: () => Promise<void>) {
@@ -82,13 +94,13 @@ export function createLinkTarget(target: string) {
 }
 
 export async function newChild() {
-  const parent = store.current;
+  const parent = recordId();
   if (!parent) return;
   const title = await store.ask(`New sub-note of ${store.byId.get(parent)?.title}: title`);
   if (title) await createAndOpen({ parent, title });
 }
 
-export async function renameRecord(id = store.current) {
+export async function renameRecord(id = recordId()) {
   if (!id || id === 'campaign') return;
   const last = id.split('/').pop()!;
   const next = await store.ask(`Rename id of ${store.byId.get(id)?.title} (links are rewritten)`, last);
@@ -101,7 +113,7 @@ export async function renameRecord(id = store.current) {
   });
 }
 
-export function moveRecord(id = store.current) {
+export function moveRecord(id = recordId()) {
   if (!id || id === 'campaign' || store.byId.get(id)?.parent) return;
   pickKind(`Move ${store.byId.get(id)?.title} to kind`, (kind) =>
     guard(async () => {
@@ -112,7 +124,7 @@ export function moveRecord(id = store.current) {
   );
 }
 
-export function deleteRecord(id = store.current) {
+export function deleteRecord(id = recordId()) {
   if (!id) return;
   const title = store.byId.get(id)?.title ?? id;
   store.pick(`Delete ${title}? (moved to .tametable/trash)`, [
@@ -459,8 +471,29 @@ export function commands(): Command[] {
     ...[...store.tabs, ...SIDES].map((p) => ({ keys: `o ${TAB_KEYS[p.id]}`, label: p.label, run: () => store.focus(p.id) })),
     { keys: 's s', label: 'Search the records (full text)', run: () => searchRecords() },
     { keys: 's r', label: 'Search the library (rules, lore)', run: () => searchLibrary() },
-    { keys: 's g', label: 'Glossary of the books', run: glossary },
-    { keys: 'f b', label: 'Open a book', run: findBook },
+    { keys: 'f b', label: 'Open a book section', run: () => findSection() },
+    { keys: 'l n', label: 'Next section of the book', run: () => stepSection(1) },
+    { keys: 'l p', label: 'Previous section of the book', run: () => stepSection(-1) },
+    { keys: 'l s', label: 'Search this book (or all)', run: () => searchLibrary(bookPosition()?.book) },
+    { keys: 'l f', label: 'Sections of this book', run: () => findSection(bookPosition()?.book) },
+    {
+      keys: 'l y',
+      label: 'Copy a citation of this page',
+      run: () => {
+        const p = bookPosition();
+        if (p) void copyCitation(p.book, p.loc);
+        else store.notify('Open a book section first');
+      },
+    },
+    {
+      keys: 'l o',
+      label: 'Open this page in the PDF viewer',
+      run: () => {
+        const p = bookPosition();
+        if (p) void openExternal(p.book, p.loc);
+        else store.notify('Open a book section first');
+      },
+    },
     { keys: 'o c', label: 'Chat with Claude about this record', run: () => chat(false) },
     { keys: 'o C', label: 'Continue the last chat', run: () => chat(true) },
     {
@@ -478,7 +511,10 @@ export function commands(): Command[] {
     {
       keys: 'm m',
       label: 'Show this record on the map',
-      run: () => (store.current ? store.showOnMap(store.current) : undefined),
+      run: () => {
+        const id = recordId();
+        if (id) store.showOnMap(id);
+      },
     },
     {
       keys: 'm s',
@@ -498,7 +534,7 @@ export function commands(): Command[] {
 }
 
 export const PREFIXES: Record<string, string> = {
-  f: 'find', n: 'new', r: 'record', c: 'check', s: 'search', e: 'outline', w: 'window', t: 'toggle', o: 'open', m: 'map', v: 'vault',
+  f: 'find', n: 'new', r: 'record', c: 'check', s: 'search', l: 'library', e: 'outline', w: 'window', t: 'toggle', o: 'open', m: 'map', v: 'vault',
 };
 
 /** Continuations of a pending leader sequence, for the which-key popup. */

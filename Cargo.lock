@@ -2109,7 +2109,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "serde_norway",
  "tametable-core",
  "tantivy",
  "tempfile",

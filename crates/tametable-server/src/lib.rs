@@ -398,20 +398,19 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/vaults", get(list_vaults))
         .route("/vault/open", post(open_vault))
         .route("/library", get(library::overview))
-        .route("/library/toc", get(library::toc))
         .route("/library/search", get(library::search))
-        .route("/library/units", get(library::units))
-        .route("/library/entity", get(library::entity))
+        .route("/library/docs", get(library::docs))
+        .route("/library/doc", get(library::doc))
+        .route("/library/citations", get(library::citations))
+        .route("/library/open", post(library::open_external))
         .route("/library/job", get(library::job))
         .route("/library/job/cancel", post(library::cancel_job))
         .route("/library/index", post(library::start_index))
-        .route("/library/enrich", post(library::start_enrich))
         .route("/chat", post(chat::chat));
     let mut app = Router::new()
         .nest("/api", api)
         .route("/ws", get(ws))
         .route("/files/{*path}", get(files))
-        .route("/books/{*path}", get(library::file))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_vault,
@@ -696,6 +695,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use tametable_library::Library;
     use tower::ServiceExt;
 
     fn state(vault: Vault) -> AppState {
@@ -801,7 +801,10 @@ mod tests {
         let (st, v) = get_json(&app, "/api/library").await;
         assert_eq!(st, StatusCode::OK);
         assert!(v["library"].is_null());
-        assert_eq!(status(&app, "GET", "/books/x").await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            status(&app, "GET", "/api/library/docs").await,
+            StatusCode::NOT_FOUND
+        );
 
         // A library with one text book, and a record citing it.
         std::fs::write(dir.path().join("notes.md"), "# Effet RK\nLa Traque.\n").unwrap();
@@ -822,13 +825,9 @@ mod tests {
         let (_, v) = get_json(&app, "/api/library").await;
         assert_eq!(v["library"]["books"][0]["id"], "notes");
         assert_eq!(v["library"]["indexed"], false);
-        // Only manifest PDFs are served: not a text book, not a path.
+        // The books' files are never served: PDFs open in an external viewer.
         assert_eq!(
             status(&app, "GET", "/books/notes").await,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            status(&app, "GET", "/books/..%2Flibrary.toml").await,
             StatusCode::NOT_FOUND
         );
         let (_, issues) = get_json(&app, "/api/issues").await;
@@ -843,8 +842,60 @@ mod tests {
                 .any(|i| i["from"] == "cite" && i["target"] == "book:nope#3"),
             "{issues}"
         );
-        // Not indexed yet: search says so instead of failing silently.
+        // Not indexed yet: search says so instead of failing silently, and
+        // there are no sections to list.
         let (st, _) = get_json(&app, "/api/library/search?q=traque").await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, v) = get_json(&app, "/api/library/docs").await;
+        assert_eq!((st, v), (StatusCode::OK, json!([])));
+        let (st, _) = get_json(&app, "/api/library/doc?book=notes").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Index it (the cache goes to a scratch dir), then read it as docs.
+        // SAFETY: no other test reads XDG_CACHE_HOME.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", dir.path().join("cache")) };
+        let file = dir.path().join("library.toml");
+        let mut lib = Library::open(&file).unwrap();
+        lib.build(false, &mut |_| {}).unwrap();
+        let app = router(state(Vault::open(&vault).unwrap()), None);
+        let (_, v) = get_json(&app, "/api/library/docs?book=notes").await;
+        assert_eq!(v[0]["book"], "notes");
+        assert_eq!(v[0]["slug"], "effet-rk");
+        let (st, v) = get_json(&app, "/api/library/doc?book=notes&loc=effet-rk").await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["text"], "La Traque.\n");
+        assert_eq!(v["pages"][0]["loc"], "effet-rk");
+        let (_, v) = get_json(&app, "/api/library/citations?book=notes&section=effet-rk").await;
+        assert_eq!(v[0]["id"], "cite");
+        let (st, _) = get_json(&app, "/api/library/citations?book=notes&section=nope").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Opening a PDF starts a program: JSON only, loopback pages only,
+        // and only for a book that is a PDF.
+        let post = |origin: &str, ctype: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/library/open")
+                .header("origin", origin)
+                .header("content-type", ctype)
+                .body(Body::from(r#"{"book": "notes"}"#))
+                .unwrap()
+        };
+        let st = |r: Request<Body>| {
+            let app = app.clone();
+            async move { app.oneshot(r).await.unwrap().status() }
+        };
+        assert_eq!(
+            st(post("https://evil.com", "application/json")).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            st(post("http://127.0.0.1:7700", "text/plain")).await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            st(post("http://127.0.0.1:7700", "application/json")).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { installKeys, showIssues, switchVault } from '../lib/commands';
   import { SIDES, store, type Panel } from '../lib/store.svelte';
+  import BookHeader from './BookHeader.svelte';
   import Editor from './Editor.svelte';
   import Graph from './Graph.svelte';
   import Info from './Info.svelte';
@@ -89,7 +90,7 @@
     {/if}
     <section class="right" bind:this={right} style:grid-template-rows={rows}>
       <div class="panel editor" class:focused={f('editor')}>
-        <RecordHeader />
+        {#if store.bookDoc}<BookHeader />{:else}<RecordHeader />{/if}
         <Editor />
       </div>
       {#if L.side}
