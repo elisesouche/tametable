@@ -154,7 +154,7 @@ await step('rename', async () => {
   await sleep(1000);
   check(
     'rename rewrote links',
-    read('characters/theano.md').includes('[[commissariat]]') && /("|to: )commissariat\b/.test(read('scenes/retour-a-la-demeure.md')),
+    read('characters/theano.md').includes('[[commissariat]]') && /("|to: |- )commissariat\b/.test(read('scenes/retour-a-la-demeure.md')),
   );
   check('editor follows renamed record', (await page.textContent('header .id')) === 'commissariat');
 });

@@ -11,7 +11,8 @@
 //   cp -r ~/documents/ttrpg/Nephilim/plerome-vault target/lib-vault-N
 //   sed -i 's|^library = .*|library = "'$HOME'/documents/ttrpg/Nephilim/library.toml"|' target/lib-vault-N/.tametable/config.toml
 //   mkdir -p target/lib-cfg/tametable
-//   printf '[library]\nviewer = ["sh", "-c", "echo \\"$0 $1\\" > target/viewer.out", "{file}", "{page}"]\n' > target/lib-cfg/tametable/settings.toml
+//   printf '[library]\nviewer = ["sh", "-c", "echo \\"$0 $1\\" > '$PWD'/target/viewer.out", "{file}", "{page}"]\n' > target/lib-cfg/tametable/settings.toml
+//   (an absolute path: the viewer runs in the PDF's folder)
 //   XDG_CONFIG_HOME=$PWD/target/lib-cfg tametable serve target/lib-vault-N --port 7742 &
 //   CHROMIUM=$(nix build nixpkgs#chromium --no-link --print-out-paths)/bin/chromium
 //   node web/e2e/library.mjs "$CHROMIUM" target/lib-vault-N http://127.0.0.1:7742/ target/viewer.out [screenshot-dir]

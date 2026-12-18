@@ -86,3 +86,16 @@ e2e vault: web
     sleep 1
     chromium="$(nix build nixpkgs#chromium --no-link --print-out-paths)/bin/chromium"
     node web/e2e/smoke.mjs "$chromium" "$copy" http://127.0.0.1:7712/
+
+# Browser test of navigation and saving, on a fresh vault under target/.
+e2e-nav: web
+    #!/usr/bin/env bash
+    set -euo pipefail
+    vault="$(mktemp -d "$PWD/target/e2e-nav-XXXXXX")"
+    cargo build --release -q -p tametable-cli
+    target/release/tametable init "$vault" >/dev/null
+    target/release/tametable serve "$vault" --port 7714 & server=$!
+    trap 'kill $server' EXIT
+    sleep 1
+    chromium="$(nix build nixpkgs#chromium --no-link --print-out-paths)/bin/chromium"
+    node web/e2e/navigation.mjs "$chromium" "$vault" http://127.0.0.1:7714/
