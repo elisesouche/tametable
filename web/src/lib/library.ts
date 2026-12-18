@@ -82,7 +82,8 @@ export async function glossary() {
 export async function copyCitation(book: string, loc: string) {
   const c = citation(book, loc);
   try {
-    await navigator.clipboard.writeText(c);
+    const tauri = (window as unknown as { __TAURI__?: { clipboardManager?: { writeText(t: string): Promise<void> } } }).__TAURI__;
+    await (tauri?.clipboardManager ?? navigator.clipboard).writeText(c);
     const b = store.books.get(book);
     store.notify(`Copied ${c}${b ? ` (${b.title} ${locLabel(loc, b.page_offset)})` : ''}`);
   } catch {

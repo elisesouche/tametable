@@ -22,6 +22,7 @@ tokio = { version = "1", features = ["full"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
 
 [build-dependencies]
 tauri-build = "2"

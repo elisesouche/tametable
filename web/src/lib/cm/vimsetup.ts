@@ -68,6 +68,13 @@ export function setupVim() {
  * register (y, d, c, x…) is also copied to the system clipboard. Named
  * registers ("a…"z) and the black hole ("_) stay private.
  */
+// The desktop app's webview (WebKitGTK) restricts navigator.clipboard, so there
+// the Tauri clipboard plugin is used (`withGlobalTauri` injects the global).
+type SysClip = { writeText(t: string): Promise<void>; readText?: () => Promise<string> };
+const sysClip = (): SysClip | undefined =>
+  (window as unknown as { __TAURI__?: { clipboardManager?: SysClip } }).__TAURI__?.clipboardManager ??
+  navigator.clipboard;
+
 function syncClipboard() {
   const rc = Vim.getRegisterController();
   const shared = (name?: string | null) => !name || name === '"' || name === '+' || name === '*';
@@ -79,7 +86,7 @@ function syncClipboard() {
     push(name, operator, text, linewise, blockwise);
     if (shared(name) && text) {
       mirrored = rc.unnamedRegister.toString();
-      navigator.clipboard?.writeText(mirrored).catch(() => {});
+      sysClip()?.writeText(mirrored).catch(() => {});
     }
   };
   // The other way round (evil's interprogram paste): p/P/]p/[p from the unnamed
@@ -92,8 +99,9 @@ function syncClipboard() {
     const name = args.registerName;
     const reg = rc.getRegister(name);
     const paste = (text: string, r = reg) => this.continuePaste(cm, args, vim, text, r);
-    if (!shared(name) || !navigator.clipboard?.readText) return paste(reg.toString());
-    navigator.clipboard.readText().then(
+    const clipboard = sysClip();
+    if (!shared(name) || !clipboard?.readText) return paste(reg.toString());
+    clipboard.readText().then(
       (clip) => {
         const unnamed = rc.unnamedRegister;
         if (clip && clip !== mirrored && clip !== unnamed.toString()) {
